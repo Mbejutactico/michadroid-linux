@@ -670,17 +670,6 @@ static QColor colorFor(int kind, bool dark)
     }
 }
 
-// Vivo = existe y no es un proceso "zombi" (terminado y sin recoger)
-static bool processAlive(qint64 pid)
-{
-    QFile f(QStringLiteral("/proc/%1/stat").arg(pid));
-    if (!f.open(QIODevice::ReadOnly))
-        return false;
-    const QByteArray stat = f.readAll();
-    const qsizetype close = stat.lastIndexOf(')');
-    return close < 0 || stat.mid(close + 2, 1) != "Z";
-}
-
 void MainWindow::applyStatus(const WaydroidStatus &st)
 {
     m_status = st;
@@ -689,7 +678,7 @@ void MainWindow::applyStatus(const WaydroidStatus &st)
         const bool reached = (m_pending == QLatin1String("start")) == st.running;
         // Si "session start" terminó sin que Android encienda, falló: se muestra su error ya
         if (!reached && m_pending == QLatin1String("start") && m_sessionPid > 0
-            && !processAlive(m_sessionPid) && m_pendingSince.elapsed() > 1500) {
+            && !Waydroid::processAlive(m_sessionPid) && m_pendingSince.elapsed() > 1500) {
             QFile f(Waydroid::sessionLog());
             QString log;
             if (f.open(QIODevice::ReadOnly))

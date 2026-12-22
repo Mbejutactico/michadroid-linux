@@ -215,6 +215,18 @@ bool Waydroid::startSession(const QString &logFile, qint64 *pid)
     return p.startDetached(pid);
 }
 
+bool Waydroid::processAlive(qint64 pid)
+{
+    if (pid <= 0)
+        return false;
+    QFile f(QStringLiteral("/proc/%1/stat").arg(pid));
+    if (!f.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray stat = f.readAll();
+    const qsizetype close = stat.lastIndexOf(')');      // el nombre puede tener espacios y paréntesis
+    return close < 0 || stat.mid(close + 2, 1) != "Z";
+}
+
 QString Waydroid::sessionLog()
 {
     return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + QStringLiteral("/michadroid/session.log");

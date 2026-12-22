@@ -167,7 +167,7 @@ private Q_SLOTS:
         QVERIFY(wd.startSession(state.path() + QStringLiteral("/session.log"), &pid));
         QVERIFY(pid > 0);
         QTRY_VERIFY_WITH_TIMEOUT(WaydroidParse::status(runSync({QStringLiteral("status")})).running, 10000);
-        QVERIFY(QFile::exists(QStringLiteral("/proc/%1").arg(pid)));     // sigue vivo mientras Android está encendido
+        QVERIFY(Waydroid::processAlive(pid));                           // sigue vivo mientras Android está encendido
         QCOMPARE(WaydroidParse::appList(runSync({QStringLiteral("app"), QStringLiteral("list")})).size(), 2);
         // Como "administrador" (sin pkexec en las pruebas) y con avance
         QString progress;
@@ -181,7 +181,10 @@ private Q_SLOTS:
         QVERIFY(progress.contains(QLatin1String("801.75 MB/801.75 MB")));
         QVERIFY(QFile::exists(root.path() + QStringLiteral("/var/lib/waydroid/waydroid.cfg")));
         runSync({QStringLiteral("session"), QStringLiteral("stop")});
-        QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(QStringLiteral("/proc/%1").arg(pid)), 5000);
+        // Termina al apagar (puede quedar "zombi" si nadie lo recoge, como en el contenedor de Arch del CI)
+        QTRY_VERIFY_WITH_TIMEOUT(!Waydroid::processAlive(pid), 5000);
+        QVERIFY(!Waydroid::processAlive(0));
+        QVERIFY(!Waydroid::processAlive(999999999));
         QCOMPARE(Waydroid::rootCommand({QStringLiteral("x")}), QStringList{QStringLiteral("x")});
         qunsetenv("MICHADROID_NO_PKEXEC");
         QCOMPARE(Waydroid::rootCommand({QStringLiteral("/bin/true")}).value(1), QStringLiteral("/bin/true"));

@@ -50,6 +50,9 @@ public:
     // (sobrevive si MichaDroid se cierra) guardando su salida en logFile; pid para vigilarlo.
     bool startSession(const QString &logFile, qint64 *pid);
     static QString sessionLog();   // ~/.cache/michadroid/session.log
+    // Vivo = existe y no es un "zombi" (terminado, pero sin recoger: pasa en contenedores
+    // y sesiones cuyo proceso inicial no recoge a los hijos huérfanos)
+    static bool processAlive(qint64 pid);
     static QStringList rootCommand(const QStringList &program);
     // waydroid es Python: sin esto, el avance de las descargas llega todo junto al final
     static QStringList unbuffered(const QStringList &program);
