@@ -18,6 +18,7 @@
 #include <QCheckBox>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSpinBox>
 #include <QtTest>
 #include "checks.h"
@@ -57,6 +58,16 @@ class TestUi : public QObject {
     Q_OBJECT
     QTemporaryDir root, state, home;
     MainWindow *win = nullptr;
+    // Espera a que MichaDroid termine de preguntar. Hace falta antes de "pausar" a Android en una prueba: leer los
+    // ajustes o las apps lo despierta un instante, igual que con el Waydroid de verdad
+    void quieto()
+    {
+        for (int seguidas = 0, i = 0; seguidas < 3 && i < 1000; ++i) {
+            seguidas = win->busy() ? 0 : seguidas + 1;
+            QTest::qWait(20);
+        }
+        QVERIFY(!win->busy());
+    }
 private Q_SLOTS:
     void initTestCase()
     {
@@ -147,6 +158,7 @@ private Q_SLOTS:
         QCOMPARE(ancho->value(), 1280);
 
         // Con Android en pausa también se leen todos (cada lectura lo despierta y lo vuelve a pausar)
+        quieto();
         ancho->setValue(0);
         escribir(state.path() + QStringLiteral("/container"), "FROZEN\n");
         win->loadAndroidProps();
@@ -198,6 +210,11 @@ private Q_SLOTS:
 
     void soloPreguntaSiAlgoCambia()
     {
+        // Sin el reloj de la ventana: si preguntara justo antes, la prueba creería que no hacía falta preguntar
+        auto *reloj = win->findChild<QTimer *>(QStringLiteral("reloj"));
+        QVERIFY(reloj && reloj->isActive());
+        reloj->stop();
+
         // Procesos de Waydroid de mentira en el /proc falso: el servicio del contenedor, la sesión y lxc-start
         // con Android adentro, en un cgroup que se puede poner en pausa
         const QString proc = root.path() + QStringLiteral("/proc");
@@ -226,7 +243,15 @@ private Q_SLOTS:
             QFile calls(state.path() + QStringLiteral("/calls"));
             return calls.open(QIODevice::ReadOnly) ? int(calls.readAll().split('\n').count("status")) : -1;
         };
-        const auto esperar = [&] { QTRY_VERIFY_WITH_TIMEOUT(!win->polling(), 10000); };
+        const auto esperar = [&] { quieto(); };
+        // Pase lo que pase, las pruebas que siguen encuentran a Android encendido y sin procesos de mentira
+        const auto alSalir = qScopeGuard([&] {
+            sesion(false);
+            QDir(proc + QStringLiteral("/200")).removeRecursively();
+            QFile::remove(state.path() + QStringLiteral("/container"));
+            estado("session", "RUNNING\n");
+            reloj->start();
+        });
         // Recién preguntado y sin cambios, no vuelve a preguntar (se pregunta antes para que la prueba no
         // dependa de cuánto tardó la PC en llegar hasta aquí)
         const auto firme = [&] {
@@ -316,12 +341,10 @@ private Q_SLOTS:
         // Y cada tanto pregunta igual, por las dudas (aquí cada 4 s)
         n = preguntas();
         QTest::qWait(4200);
+        QCOMPARE(preguntas(), n);
+        QVERIFY(win->pollStatusIfChanged());
         esperar();
-        QVERIFY(win->pollStatusIfChanged() || preguntas() > n);   // o la hizo el reloj mientras esperaba
-        esperar();
-
-        sesion(false);
-        QDir(proc + QStringLiteral("/200")).removeRecursively();
+        QCOMPARE(preguntas(), n + 1);
     }
 
     void instalarYDesinstalar()
@@ -358,6 +381,7 @@ private Q_SLOTS:
         const QString container = state.path() + QStringLiteral("/container");
 
         // 1. Con Android en pausa
+        quieto();
         escribir(container, "FROZEN\n");
         win->installApk(apk("tienda.apk"));
         QVERIFY(win->messageText().contains(QStringLiteral("Instalando tienda.apk")));
@@ -420,6 +444,7 @@ private Q_SLOTS:
             return f.open(QIODevice::ReadOnly) ? int(f.readAll().split('\n').count("app list")) : -1;
         };
         QTest::qWait(1500);                                      // que terminen los cambios de la prueba anterior
+        quieto();
         QCOMPARE(win->appList()->count(), 2);
         escribir(state.path() + QStringLiteral("/apps"), "Ajustes|com.android.settings\nNavegador|org.lineageos.jelly\nMapas|org.mapas\n");
         escribir(menu + QStringLiteral("waydroid.org.mapas.desktop"), "[Desktop Entry]\nType=Application\nName=Mapas\n");

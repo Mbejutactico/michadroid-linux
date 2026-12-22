@@ -180,6 +180,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_wd(new Waydroid
     connect(menuWatcher, &QFileSystemWatcher::directoryChanged, menuTimer, qOverload<>(&QTimer::start));
 
     auto *timer = new QTimer(this);
+    timer->setObjectName(QStringLiteral("reloj"));
     if (const int every = qEnvironmentVariableIntValue("MICHADROID_STATUS_EVERY"); every > 0)
         m_statusEvery = every;
     connect(timer, &QTimer::timeout, this, [this, timer] {
@@ -1385,6 +1386,7 @@ void MainWindow::uninstallApp(const QString &package)
 // al terminar lo vuelve a pausar, y si hay otro a medio hacer, ese se queda esperando.
 void MainWindow::loadAndroidProps()
 {
+    m_loadingProps = true;
     loadAndroidProp(0, ++m_propsRound);
 }
 
@@ -1398,8 +1400,12 @@ void MainWindow::loadAndroidProp(int index, int round)
         QStringLiteral("persist.waydroid.height"),
         QStringLiteral("ro.build.version.release"),      // Android 11, 13…: la traducción ARM depende de ella
     };
-    if (index >= keys.size() || round != m_propsRound)
-        return;                                          // terminó, o se empezó a leer todo de nuevo
+    if (round != m_propsRound)
+        return;                                          // se empezó a leer todo de nuevo
+    if (index >= keys.size()) {
+        m_loadingProps = false;
+        return;
+    }
     const QString key = keys.at(index);
     m_wd->run({QStringLiteral("prop"), QStringLiteral("get"), key}, [this, key, index, round](int code, const QString &out) {
         if (round != m_propsRound)
@@ -1434,6 +1440,7 @@ void MainWindow::applyProperties()
         return;
     }
     ++m_propsRound;                                      // si todavía se estaban leyendo, vale lo que se guarda
+    m_loadingProps = false;
     const auto onOff = [this](const QString &key) {
         return m_settingSwitches.value(key)->isChecked() ? QStringLiteral("true") : QStringLiteral("false");
     };
