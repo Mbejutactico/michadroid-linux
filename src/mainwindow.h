@@ -36,6 +36,7 @@ public:
     QTabWidget *tabs() const { return m_tabs; }
     QString messageText() const;
     QString stateText() const;
+    QString lastNotice() const { return m_lastNotice; }
     bool polling() const { return m_polling; }   // esperando la respuesta de "waydroid status"
     void refreshAll();                  // vuelve a revisar el sistema, el estado y las apps
     void pollStatus();                  // pregunta "waydroid status" ya
@@ -94,6 +95,7 @@ private:
     void installNextApk();
     void waitForApk(const QMap<QString, qint64> &before, const QElapsedTimer &since);
     void finishApk(const QString &text, bool error);
+    void menuChanged();
     void showProperty(const QString &key, const QString &value);
     void saveProperties(QList<QPair<QString, QString>> pending, const QStringList &errors);
     void setAutostart(bool on);
@@ -120,6 +122,9 @@ private:
     QElapsedTimer m_clock;
     QStringList m_apkQueue, m_apkResults;   // APK por instalar (el primero, en curso) y cómo salieron los anteriores
     bool m_apkFailed = false;
+    QMap<QString, qint64> m_menuSeen;       // accesos de Waydroid en el menú la última vez que se miró
+    bool m_reloadApps = false;              // volver a leer las apps apenas termine la lectura en curso
+    QString m_lastNotice;                   // último aviso del escritorio (para las pruebas)
     int m_propsRound = 0;               // cada lectura de ajustes: una nueva reemplaza a la que estaba en curso
     WaydroidProbe m_probe;              // cómo estaban los procesos al preguntar "waydroid status" la última vez
     QElapsedTimer m_lastStatus;

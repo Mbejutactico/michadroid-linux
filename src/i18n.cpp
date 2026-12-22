@@ -147,6 +147,8 @@ const QHash<QString, QString> &english()
         {QStringLiteral("No encontré el archivo %1."), QStringLiteral("Couldn't find the file %1.")},
         {QStringLiteral("Para instalar un APK, primero enciende Android."), QStringLiteral("To install an APK, turn Android on first.")},
         {QStringLiteral("Instalando %1…"), QStringLiteral("Installing %1…")},
+        {QStringLiteral("App lista en Android"), QStringLiteral("App ready in Android")},
+        {QStringLiteral("Hubo un problema al instalar"), QStringLiteral("There was a problem installing")},
         {QStringLiteral("Instalado: %1."), QStringLiteral("Installed: %1.")},
         {QStringLiteral("Android se apagó antes de terminar de instalar %1."), QStringLiteral("Android turned off before %1 finished installing.")},
         {QStringLiteral("Android no confirmó que %1 quedara instalado. Toca «Mostrar Android» y prueba otra vez. Si sigue igual, puede que Android lo haya rechazado (por ejemplo, un APK solo para ARM)."),

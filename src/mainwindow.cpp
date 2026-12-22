@@ -16,6 +16,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFileSystemWatcher>
 #include <QFontDatabase>
 #include <QFrame>
 #include <QGridLayout>
@@ -75,6 +76,18 @@ static QString dataHome()
 {
     QString d = qEnvironmentVariable("XDG_DATA_HOME");
     return d.isEmpty() ? QDir::homePath() + QStringLiteral("/.local/share") : d;
+}
+
+// Cuándo se escribió cada acceso del menú (waydroid.PAQUETE.desktop). Waydroid lo escribe al terminar de instalar
+// o de actualizar una app: "waydroid app install" vuelve antes, y no avisa si Android la rechazó.
+static QMap<QString, qint64> menuStamps()
+{
+    QMap<QString, qint64> stamps;
+    const QFileInfoList files = QDir(dataHome() + QStringLiteral("/applications"))
+                                    .entryInfoList({QStringLiteral("waydroid.*.desktop")}, QDir::Files);
+    for (const QFileInfo &f : files)
+        stamps.insert(f.fileName().mid(9).chopped(8), f.lastModified().toMSecsSinceEpoch());
+    return stamps;
 }
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_wd(new Waydroid(this))
@@ -154,6 +167,17 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_wd(new Waydroid
 
     setupTray();
     refreshAll();
+
+    // El menú de aplicaciones: ahí escribe Waydroid cuando cambian las apps de Android
+    const QString menuDir = dataHome() + QStringLiteral("/applications");
+    QDir().mkpath(menuDir);
+    m_menuSeen = menuStamps();
+    auto *menuTimer = new QTimer(this);                      // al encender, Waydroid los escribe todos seguidos
+    menuTimer->setSingleShot(true);
+    menuTimer->setInterval(1200);
+    connect(menuTimer, &QTimer::timeout, this, &MainWindow::menuChanged);
+    auto *menuWatcher = new QFileSystemWatcher({menuDir}, this);
+    connect(menuWatcher, &QFileSystemWatcher::directoryChanged, menuTimer, qOverload<>(&QTimer::start));
 
     auto *timer = new QTimer(this);
     if (const int every = qEnvironmentVariableIntValue("MICHADROID_STATUS_EVERY"); every > 0)
@@ -1198,12 +1222,19 @@ void MainWindow::reloadApps()
         fill(fromMenu);
         return;
     }
-    if (m_loadingApps)
+    if (m_loadingApps) {
+        m_reloadApps = true;                                 // algo cambió mientras se leían: se leen de nuevo
         return;
+    }
     m_loadingApps = true;
     m_appsNote->setText(T("Leyendo las apps…"));
     m_wd->run({QStringLiteral("app"), QStringLiteral("list")}, [this, fromMenu, fill](int, const QString &out) {
         m_loadingApps = false;
+        if (m_reloadApps) {
+            m_reloadApps = false;
+            reloadApps();
+            return;
+        }
         QList<AndroidApp> apps = WaydroidParse::appList(out);
         if (apps.isEmpty()) {
             m_appsNote->setText(WaydroidParse::errorIn(out).isEmpty() ? T("No hay apps instaladas.")
@@ -1250,16 +1281,16 @@ void MainWindow::installApk(const QString &path)
         installNextApk();
 }
 
-// Cuándo se escribió cada acceso del menú (waydroid.PAQUETE.desktop). Waydroid lo escribe al terminar de instalar
-// o de actualizar una app: "waydroid app install" vuelve antes, y no avisa si Android la rechazó.
-static QMap<QString, qint64> menuStamps()
+// Apps instaladas, actualizadas o quitadas por fuera de MichaDroid (Google Play, F-Droid, una terminal, dentro de
+// Android): Waydroid cambia sus accesos del menú, y con eso se vuelve a leer la lista
+void MainWindow::menuChanged()
 {
-    QMap<QString, qint64> stamps;
-    const QFileInfoList files = QDir(dataHome() + QStringLiteral("/applications"))
-                                    .entryInfoList({QStringLiteral("waydroid.*.desktop")}, QDir::Files);
-    for (const QFileInfo &f : files)
-        stamps.insert(f.fileName().mid(9).chopped(8), f.lastModified().toMSecsSinceEpoch());
-    return stamps;
+    const auto now = menuStamps();
+    if (now == m_menuSeen)
+        return;                                              // cambió el acceso de otro programa
+    m_menuSeen = now;
+    if (m_apkQueue.isEmpty())
+        reloadApps();
 }
 
 void MainWindow::installNextApk()
@@ -1323,9 +1354,12 @@ void MainWindow::finishApk(const QString &text, bool error)
         installNextApk();
         return;
     }
-    message(m_apkResults.join(QLatin1Char('\n')), m_apkFailed);
+    const QString all = m_apkResults.join(QLatin1Char('\n'));
+    message(all, m_apkFailed);
+    notify(m_apkFailed ? T("Hubo un problema al instalar") : T("App lista en Android"), all);
     m_apkResults.clear();
     m_apkFailed = false;
+    m_menuSeen = menuStamps();                               // este cambio ya se atiende aquí
     reloadApps();
 }
 
@@ -1657,6 +1691,7 @@ void MainWindow::rebuildTrayMenu()
 
 void MainWindow::notify(const QString &title, const QString &text)
 {
+    m_lastNotice = title + QLatin1Char('\n') + text;
     if (m_tray && m_tray->isVisible())
         m_tray->showMessage(title, text, Icons::app(), 5000);
 }

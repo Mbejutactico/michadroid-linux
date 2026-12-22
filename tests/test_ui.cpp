@@ -363,6 +363,7 @@ private Q_SLOTS:
         QVERIFY(win->messageText().contains(QStringLiteral("Instalando tienda.apk")));
         QVERIFY2(espera(QStringLiteral("Instalado: ")), qPrintable(win->messageText()));
         QCOMPARE(win->messageText(), QStringLiteral("Instalado: App tienda."));
+        QCOMPARE(win->lastNotice(), QStringLiteral("App lista en Android\nInstalado: App tienda."));   // y en el escritorio
         QVERIFY(leer("apps").contains("com.ejemplo.tienda"));            // cuando lo dice, ya está
         QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 3, 5000);
 
@@ -399,11 +400,48 @@ private Q_SLOTS:
         QVERIFY(!leer("calls").contains("soloarm.apk"));                 // todavía no: espera a que termine el primero
         QVERIFY2(espera(QStringLiteral("no confirmó que soloarm.apk")), qPrintable(win->messageText()));
         QVERIFY(win->messageText().contains(QStringLiteral("Instalado: App radio.")));
+        QVERIFY(win->lastNotice().startsWith(QStringLiteral("Hubo un problema al instalar\n")));
+        QVERIFY(win->lastNotice().contains(QStringLiteral("soloarm.apk")));
 
         for (const char *pkg : {"com.ejemplo.tienda", "com.ejemplo.mapa", "com.ejemplo.radio"}) {
             win->uninstallApp(QLatin1String(pkg));
             QTRY_VERIFY_WITH_TIMEOUT(!leer("apps").contains(pkg), 5000);
         }
+        win->reloadApps();
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 5000);
+    }
+
+    void appsCambiadasPorFuera()
+    {
+        // Google Play, F-Droid, una terminal…: Waydroid cambia el acceso del menú, y la lista se actualiza sola
+        const QString menu = home.path() + QStringLiteral("/data/applications/");
+        const auto lecturas = [&] {
+            QFile f(state.path() + QStringLiteral("/calls"));
+            return f.open(QIODevice::ReadOnly) ? int(f.readAll().split('\n').count("app list")) : -1;
+        };
+        QTest::qWait(1500);                                      // que terminen los cambios de la prueba anterior
+        QCOMPARE(win->appList()->count(), 2);
+        escribir(state.path() + QStringLiteral("/apps"), "Ajustes|com.android.settings\nNavegador|org.lineageos.jelly\nMapas|org.mapas\n");
+        escribir(menu + QStringLiteral("waydroid.org.mapas.desktop"), "[Desktop Entry]\nType=Application\nName=Mapas\n");
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 3, 6000);
+        // Quitada desde Android
+        escribir(state.path() + QStringLiteral("/apps"), "Ajustes|com.android.settings\nNavegador|org.lineageos.jelly\n");
+        QFile::remove(menu + QStringLiteral("waydroid.org.mapas.desktop"));
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 6000);
+        // El acceso de otro programa no tiene nada que ver
+        QTest::qWait(500);
+        const int n = lecturas();
+        escribir(menu + QStringLiteral("firefox.desktop"), "[Desktop Entry]\nType=Application\nName=Firefox\n");
+        QTest::qWait(2500);
+        QCOMPARE(lecturas(), n);
+        QFile::remove(menu + QStringLiteral("firefox.desktop"));
+        // Si algo cambia mientras se está leyendo la lista, se vuelve a leer: no queda vieja
+        win->reloadApps();
+        escribir(state.path() + QStringLiteral("/apps"), "Ajustes|com.android.settings\nNavegador|org.lineageos.jelly\nRadio|org.radio\n");
+        win->reloadApps();
+        QTRY_COMPARE_WITH_TIMEOUT(lecturas(), n + 2, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 3, 5000);
+        escribir(state.path() + QStringLiteral("/apps"), "Ajustes|com.android.settings\nNavegador|org.lineageos.jelly\n");
         win->reloadApps();
         QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 5000);
     }
