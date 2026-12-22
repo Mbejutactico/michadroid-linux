@@ -1,0 +1,285 @@
+// Pruebas de la ventana sin pantalla, con un Waydroid falso.
+#include "i18n.h"
+#include "mainwindow.h"
+#include "switch.h"
+#include "taskdialog.h"
+#include <QAccessible>
+#include <QAccessibleActionInterface>
+#include <QElapsedTimer>
+#include <QInputDialog>
+#include <QListWidget>
+#include <QTimer>
+#include <QToolButton>
+#include <QLabel>
+#include "icons.h"
+#include <QStandardPaths>
+#include <QTabWidget>
+#include <QTemporaryDir>
+#include <QtTest>
+
+class TestUi : public QObject {
+    Q_OBJECT
+    QTemporaryDir root, state, home;
+    MainWindow *win = nullptr;
+private Q_SLOTS:
+    void initTestCase()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        I18n::setLanguage(QStringLiteral("es"));
+        qputenv("MICHADROID_ROOT", root.path().toUtf8());
+        qputenv("MICHADROID_WAYDROID", MICHADROID_FAKE);
+        qputenv("MICHADROID_FAKE_STATE", state.path().toUtf8());
+        qputenv("MICHADROID_NO_PKEXEC", "1");
+        qputenv("MICHADROID_CONTAINER", "active enabled");
+        qputenv("XDG_SESSION_TYPE", "wayland");
+        qputenv("XDG_CONFIG_HOME", (home.path() + QStringLiteral("/config")).toUtf8());
+        qputenv("XDG_DATA_HOME", (home.path() + QStringLiteral("/data")).toUtf8());
+        QDir().mkpath(root.path() + QStringLiteral("/proc"));
+        QFile fs(root.path() + QStringLiteral("/proc/filesystems"));
+        QVERIFY(fs.open(QIODevice::WriteOnly));
+        fs.write("nodev\tbinder\n");
+        fs.close();
+        win = new MainWindow;
+        win->show();
+        QAccessible::setActive(true);
+    }
+
+    void sinAndroidDescargado()
+    {
+        QTRY_VERIFY_WITH_TIMEOUT(win->stateText().contains(QStringLiteral("Falta preparar")), 5000);
+        QVERIFY(!win->androidSwitch()->isEnabled());
+    }
+
+    void descargarAndroid()
+    {
+        // Lo que hace el botón "Descargar…", sin el diálogo de elección
+        Waydroid wd;
+        bool done = false;
+        TaskDialog dlg(QStringLiteral("x"), QStringLiteral("y"));
+        dlg.startAsRoot(&wd, {Waydroid::binary(), QStringLiteral("init"), QStringLiteral("-s"), QStringLiteral("GAPPS")}, 20000,
+                        [&](bool ok, const QString &) { done = ok; });
+        QTRY_VERIFY_WITH_TIMEOUT(done, 10000);
+        win->refreshAll();
+        QTRY_VERIFY_WITH_TIMEOUT(win->stateText() == QStringLiteral("Android apagado"), 5000);
+        QVERIFY(win->androidSwitch()->isEnabled());
+        QVERIFY(win->tabs()->widget(3)->isEnabled());                 // Google Play: se descargó con GAPPS
+    }
+
+    void encenderConToggleDeAccesibilidad()
+    {
+        // Ajuste guardado dentro de Android (no en waydroid.cfg): tiene que aparecer al encender
+        QFile props(state.path() + QStringLiteral("/props"));
+        QVERIFY(props.open(QIODevice::WriteOnly));
+        props.write("persist.waydroid.multi_windows=true\npersist.waydroid.width=1280\n");
+        props.close();
+        QVERIFY(!win->settingSwitch(QStringLiteral("multi_windows"))->isChecked());
+        Switch *sw = win->androidSwitch();
+        QAccessibleInterface *i = QAccessible::queryAccessibleInterface(sw);
+        QVERIFY(!i->text(QAccessible::Name).isEmpty());
+        i->actionInterface()->doAction(QAccessibleActionInterface::toggleAction());
+        QVERIFY(win->stateText().contains(QStringLiteral("Encendiendo")));
+        QTRY_VERIFY_WITH_TIMEOUT((win->pollStatus(), win->stateText() == QStringLiteral("Android encendido")), 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(win->settingSwitch(QStringLiteral("multi_windows"))->isChecked(), 5000);
+    }
+
+    void encendidoPorFuera()
+    {
+        // Android apagado desde otra terminal: MichaDroid se entera y avisa en la lista de apps
+        QFile st(state.path() + QStringLiteral("/session"));
+        QVERIFY(st.open(QIODevice::WriteOnly));
+        st.write("STOPPED\n");
+        st.close();
+        QTRY_VERIFY_WITH_TIMEOUT((win->pollStatus(), win->stateText() == QStringLiteral("Android apagado")), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 0, 5000);
+        // …y encendido de nuevo por fuera: las apps aparecen solas
+        QVERIFY(st.open(QIODevice::WriteOnly));
+        st.write("RUNNING\n");
+        st.close();
+        QTRY_VERIFY_WITH_TIMEOUT((win->pollStatus(), win->stateText() == QStringLiteral("Android encendido")), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 5000);
+    }
+
+    void instalarYDesinstalar()
+    {
+        QTemporaryDir d;
+        const QString apk = d.path() + QStringLiteral("/juego.apk");
+        QFile f(apk);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.close();
+        win->installApk(apk);
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 3, 10000);
+        win->uninstallApp(QStringLiteral("com.ejemplo.juego"));
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 10000);
+        win->uninstallApp(QStringLiteral("com.x; rm -rf ~"));            // nombre inválido: no se ejecuta nada
+        QFile calls(state.path() + QStringLiteral("/calls"));
+        QVERIFY(calls.open(QIODevice::ReadOnly));
+        QVERIFY(!calls.readAll().contains("rm -rf"));
+    }
+
+    void apagar()
+    {
+        win->androidSwitch()->click();
+        QTRY_VERIFY_WITH_TIMEOUT((win->pollStatus(), win->stateText() == QStringLiteral("Android apagado")), 15000);
+    }
+
+    void fallaAlEncender()
+    {
+        QFile fail(state.path() + QStringLiteral("/fail-session"));
+        QVERIFY(fail.open(QIODevice::WriteOnly));
+        fail.close();
+        QElapsedTimer t;
+        t.start();
+        win->androidSwitch()->click();
+        // El error real aparece enseguida (no a los 2 minutos)
+        QTRY_VERIFY_WITH_TIMEOUT((win->pollStatus(), win->messageText().contains(QStringLiteral("Wayland socket"))), 10000);
+        QVERIFY(t.elapsed() < 10000);
+        QCOMPARE(win->stateText(), QStringLiteral("Android apagado"));
+        QVERIFY(!win->androidSwitch()->isChecked());
+        QFile::remove(fail.fileName());
+    }
+
+    void sinWaydroid()
+    {
+        const QByteArray old = qgetenv("MICHADROID_WAYDROID");
+        qputenv("MICHADROID_WAYDROID", "/no/existe/waydroid");
+        win->refreshAll();
+        QTRY_COMPARE_WITH_TIMEOUT(win->stateText(), QStringLiteral("Waydroid no está instalado"), 5000);
+        QVERIFY(!win->androidSwitch()->isEnabled());
+        qputenv("MICHADROID_WAYDROID", old);
+        win->refreshAll();
+        QTRY_COMPARE_WITH_TIMEOUT(win->stateText(), QStringLiteral("Android apagado"), 5000);
+    }
+
+    void contrasenaCancelada()
+    {
+        Waydroid wd;
+        int result = -1;
+        TaskDialog dlg(QStringLiteral("x"), QStringLiteral("y"));
+        dlg.startAsRoot(&wd, {QStringLiteral("/bin/sh"), QStringLiteral("-c"), QStringLiteral("exit 126")}, 5000,
+                        [&](bool ok, const QString &) { result = ok; });
+        QTRY_COMPARE_WITH_TIMEOUT(result, 0, 5000);
+    }
+
+    void interruptoresConNombre()
+    {
+        for (Switch *s : win->findChildren<Switch *>()) {
+            QAccessibleInterface *i = QAccessible::queryAccessibleInterface(s);
+            QVERIFY2(!i->text(QAccessible::Name).isEmpty(), "interruptor sin nombre accesible");
+            QCOMPARE(s->focusPolicy(), Qt::StrongFocus);
+        }
+    }
+
+    void inicioConLaSesion()
+    {
+        Switch *sw = win->settingSwitch(QStringLiteral("autostart"));
+        QFile::remove(MainWindow::autostartFile());
+        sw->click();
+        QFile f(MainWindow::autostartFile());
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QVERIFY(QString::fromUtf8(f.readAll()).contains(QStringLiteral("\" --tray")));
+        f.close();
+        sw->click();
+        QVERIFY(!QFile::exists(MainWindow::autostartFile()));
+    }
+
+    void borrarTodo()
+    {
+        const QString data = qEnvironmentVariable("XDG_DATA_HOME");
+        QVERIFY(QDir().mkpath(data + QStringLiteral("/waydroid/data/media")));
+        QVERIFY(QDir().mkpath(data + QStringLiteral("/applications")));
+        for (const QString &f : {QStringLiteral("/applications/waydroid.com.whatsapp.desktop"), QStringLiteral("/applications/otra-app.desktop")}) {
+            QFile d(data + f);
+            QVERIFY(d.open(QIODevice::WriteOnly));
+        }
+        QVERIFY(QFile::exists(root.path() + QStringLiteral("/var/lib/waydroid/waydroid.cfg")));
+        // Primero una palabra equivocada: no se borra nada
+        auto answer = [](const QString &text) {
+            QTimer::singleShot(200, [text] {
+                for (QWidget *w : QApplication::topLevelWidgets())
+                    if (auto *d = qobject_cast<QInputDialog *>(w)) {
+                        d->setTextValue(text);
+                        d->accept();
+                    }
+            });
+        };
+        answer(QStringLiteral("no"));
+        win->resetEverything();
+        QTest::qWait(1500);
+        QVERIFY(QFile::exists(root.path() + QStringLiteral("/var/lib/waydroid/waydroid.cfg")));
+        answer(QStringLiteral("borrar"));
+        win->resetEverything();
+        QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(root.path() + QStringLiteral("/var/lib/waydroid")), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(data + QStringLiteral("/waydroid")), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(data + QStringLiteral("/applications/waydroid.com.whatsapp.desktop")), 10000);
+        QVERIFY(QFile::exists(data + QStringLiteral("/applications/otra-app.desktop")));     // lo demás no se toca
+        QTRY_VERIFY_WITH_TIMEOUT(win->stateText().contains(QStringLiteral("Falta preparar")), 5000);
+        QVERIFY(QDir(root.path()).exists());
+    }
+
+    void sorpresaDeMicha()
+    {
+        QToolButton *logo = win->logoButton();
+        QVERIFY(!QAccessible::queryAccessibleInterface(logo)->text(QAccessible::Name).isEmpty());
+        // 6 clics no alcanzan
+        for (int i = 0; i < 6; ++i)
+            logo->click();
+        QVERIFY(!win->findChild<QDialog *>(QStringLiteral("micha")));
+        // Con una pausa larga se empieza a contar de nuevo
+        QTest::qWait(1700);
+        logo->click();
+        QVERIFY(!win->findChild<QDialog *>(QStringLiteral("micha")));
+        for (int i = 0; i < 6; ++i)
+            logo->click();
+        auto *dlg = win->findChild<QDialog *>(QStringLiteral("micha"));
+        QVERIFY(dlg);
+        QVERIFY(dlg->isVisible());
+        auto *photo = dlg->findChild<QLabel *>(QStringLiteral("michaPhoto"));
+        QVERIFY(photo);
+        QVERIFY(!photo->pixmap().isNull());                  // la foto viene dentro del programa
+        QCOMPARE(photo->pixmap().width(), 480);
+        QVERIFY(!photo->accessibleName().isEmpty());
+        QVERIFY(dlg->findChild<QLabel *>(QStringLiteral("michaText"))->text().contains(QStringLiteral("Micha")));
+        // Otra vez 7 clics: no abre una segunda ventana
+        for (int i = 0; i < 7; ++i)
+            logo->click();
+        QCOMPARE(win->findChildren<QDialog *>(QStringLiteral("micha")).size(), 1);
+        dlg->close();
+        QTRY_VERIFY(!win->findChild<QDialog *>(QStringLiteral("micha")));
+    }
+
+    void logoDibujado()
+    {
+        // El logo tiene a Micha (negro y blanco) sobre el teléfono verde, también en 16 px
+        for (int size : {16, 48, 256}) {
+            const QImage img = Icons::app().pixmap(size, size).toImage();
+            QCOMPARE(img.width(), size);
+            int green = 0, dark = 0;
+            for (int y = 0; y < size; ++y)
+                for (int x = 0; x < size; ++x) {
+                    const QColor c = img.pixelColor(x, y);
+                    if (c.alpha() < 200) continue;
+                    if (c.green() > c.red() + 60) ++green;
+                    if (c.lightness() < 50) ++dark;
+                }
+            QVERIFY2(green > size * size / 10 && dark > size * size / 20, qPrintable(QString::number(size)));
+        }
+        QVERIFY(!Icons::tray(QStringLiteral("mono-dark")).pixmap(22, 22).isNull());
+    }
+
+    void avanceDeDescarga()
+    {
+        QCOMPARE(TaskDialog::percentIn(QStringLiteral("[Downloading] 45%\r")), 45);
+        QCOMPARE(TaskDialog::percentIn(QStringLiteral("12.5 % … 13.9 %")), 13);
+        QCOMPARE(TaskDialog::percentIn(QStringLiteral("sin números")), -1);
+        // Formato real de "waydroid init" (con \r y espacios de relleno)
+        QCOMPARE(TaskDialog::percentIn(QStringLiteral("\r[Downloading]  360.50 MB/801.75 MB       2.50 MB/s(approx.) ")), 44);
+        QCOMPARE(TaskDialog::percentIn(QStringLiteral("\r[Downloading] 10.0 MB/800.0 MB  1 MB/s \r[Downloading] 800.0 MB/800.0 MB  1 MB/s")), 100);
+        QCOMPARE(TaskDialog::percentIn(QStringLiteral("2.50 MB/s")), -1);
+    }
+
+    void cleanupTestCase() { delete win; }
+};
+
+QTEST_MAIN(TestUi)
+#include "test_ui.moc"

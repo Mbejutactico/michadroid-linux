@@ -1,0 +1,107 @@
+#pragma once
+#include "checks.h"
+#include "waydroid.h"
+#include <QElapsedTimer>
+#include <QHash>
+#include <QMainWindow>
+#include <QSettings>
+#include <QSystemTrayIcon>
+
+class QComboBox;
+class QGridLayout;
+class QLabel;
+class QLineEdit;
+class QListWidget;
+class QMenu;
+class QPushButton;
+class QSpinBox;
+class QTabWidget;
+class QVBoxLayout;
+class Switch;
+class QDialog;
+class QToolButton;
+
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+public:
+    explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow() override;
+    void showWindow();
+    // Para pruebas
+    Switch *androidSwitch() const { return m_android; }
+    Switch *settingSwitch(const QString &key) const { return m_settingSwitches.value(key); }
+    QListWidget *appList() const { return m_apps; }
+    QTabWidget *tabs() const { return m_tabs; }
+    QString messageText() const;
+    QString stateText() const;
+    void refreshAll();                  // vuelve a revisar el sistema, el estado y las apps
+    void pollStatus();
+    void loadAndroidProps();          // lee los ajustes de Android (waydroid prop get) si está encendido
+    void reloadApps();
+    void installApk(const QString &path);
+    void uninstallApp(const QString &package);
+    void launchApp(const QString &package);
+    static QString autostartFile();
+    void resetEverything();             // Mantenimiento → Borrar… (pide escribir BORRAR)
+    QToolButton *logoButton() const { return m_logo; }
+    QDialog *showMicha();               // la sorpresa: 7 clics seguidos en el logo
+
+protected:
+    void closeEvent(QCloseEvent *ev) override;
+
+private:
+    QWidget *buildHome();
+    QWidget *buildApps();
+    QWidget *buildSettings();
+    QWidget *buildPlay();
+    QWidget *buildMaintenance();
+    void rebuildChecklist();
+    void applyStatus(const WaydroidStatus &st);
+    void setAndroid(bool on);
+    void showFullUi();
+    void installWaydroid();
+    void initAndroid();
+    void enableContainer();
+    void restartContainer();
+    void upgradeAndroid();
+    void fetchAndroidId();
+    void applyProperties();
+    void setAutostart(bool on);
+    void setupTray();
+    void rebuildTrayMenu();
+    void notify(const QString &title, const QString &text);
+    void message(const QString &text, bool error = false);
+    void quitApp();
+    void checkContainerService();
+
+    Waydroid *m_wd;
+    QSettings m_settings{QStringLiteral("michadroid"), QStringLiteral("michadroid")};
+    SystemInfo m_sys;
+    WaydroidStatus m_status;
+    QList<AndroidApp> m_appData;
+    bool m_containerActive = false, m_containerEnabled = false, m_containerKnown = false;
+    bool m_polling = false, m_loadingApps = false;
+    QString m_pending;                  // "start" / "stop" mientras Android cambia de estado
+    QElapsedTimer m_pendingSince;
+    QToolButton *m_logo = nullptr;
+    int m_logoClicks = 0;
+    QElapsedTimer m_logoTimer;
+    qint64 m_sessionPid = 0;            // "waydroid session start" lanzado por MichaDroid
+    QElapsedTimer m_clock;
+
+    QLabel *m_dot = nullptr, *m_state = nullptr, *m_message = nullptr, *m_info = nullptr, *m_appsNote = nullptr;
+    QLabel *m_androidId = nullptr, *m_propsNote = nullptr;
+    Switch *m_android = nullptr;
+    QPushButton *m_show = nullptr;
+    QTabWidget *m_tabs = nullptr;
+    QWidget *m_checklistHost = nullptr, *m_readyHost = nullptr, *m_playTab = nullptr;
+    QGridLayout *m_checklist = nullptr;
+    QListWidget *m_apps = nullptr;
+    QLineEdit *m_search = nullptr;
+    QSpinBox *m_width = nullptr, *m_height = nullptr;
+    QComboBox *m_trayKind = nullptr, *m_language = nullptr;
+    QHash<QString, Switch *> m_settingSwitches;
+    QSystemTrayIcon *m_tray = nullptr;
+    QMenu *m_trayMenu = nullptr;
+    bool m_quitting = false, m_toldTray = false;
+};

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "📖 Problemas frecuentes · Troubleshooting"
+    url: https://github.com/Mbejutactico/michadroid-linux#problemas-frecuentes
+    about: "Muchas dudas ya tienen respuesta en el README · Many questions are already answered in the README"
+  - name: "🤖 Documentación de Waydroid · Waydroid docs"
+    url: https://docs.waydro.id/
+    about: "Si el problema es de Waydroid o de Android (no de MichaDroid) · If the problem is in Waydroid or Android itself"

@@ -1,0 +1,31 @@
+name: "✨ Mejora · Feature request"
+description: "Propón una función · Suggest a feature"
+title: "[Mejora] "
+labels: ["mejora", "por revisar"]
+assignees: [Mbejutactico]
+body:
+  - type: textarea
+    id: que
+    attributes:
+      label: "¿Qué te gustaría agregar o mejorar? · What would you like to add or improve?"
+    validations:
+      required: true
+  - type: textarea
+    id: para
+    attributes:
+      label: "¿Qué problema resolvería? · What problem would it solve?"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: "Área · Area"
+      multiple: true
+      options:
+        - "Android y apps · Android and apps"
+        - "Ventana / bandeja · Window / tray"
+        - "Google Play"
+        - "Instalación · Installation"
+        - "Idiomas · Languages"
+        - "Documentación · Documentation"
+        - "Otro · Other"

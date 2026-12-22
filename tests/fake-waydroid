@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# waydroid falso para las pruebas de MichaDroid. Guarda su estado en $MICHADROID_FAKE_STATE
+# (y waydroid.cfg en $MICHADROID_ROOT/var/lib/waydroid). No toca nada del sistema.
+set -uo pipefail
+S="${MICHADROID_FAKE_STATE:?Falta MICHADROID_FAKE_STATE}"
+# Sin MICHADROID_ROOT se niega: nunca escribe en el /var/lib/waydroid de verdad
+ROOT="${MICHADROID_ROOT:?Falta MICHADROID_ROOT (carpeta temporal que hace de /)}"
+mkdir -p "$S"
+[[ -f "$S/session" ]] || echo STOPPED > "$S/session"
+[[ -f "$S/apps" ]] || printf 'Ajustes|com.android.settings\nNavegador|org.lineageos.jelly\n' > "$S/apps"
+echo "$*" >> "$S/calls"
+running() { [[ "$(cat "$S/session")" == RUNNING ]]; }
+stopped_error() { echo "[12:00:00] WayDroid session is stopped"; exit 0; }
+
+case "${1:-}" in
+  -V|--version) echo "1.6.3" ;;
+  status)
+    if running; then
+      printf 'Session:\tRUNNING\nContainer:\tRUNNING\nVendor type:\tMAINLINE\nIP address:\t192.168.240.112\nSession user:\ttester(1000)\nWayland display:\twayland-0\n'
+    else
+      printf 'Session:\tSTOPPED\nVendor type:\tMAINLINE\n'
+    fi ;;
+  session)
+    case "${2:-}" in
+      start)
+        if [[ -f "$S/fail-session" ]]; then
+          echo "[12:00:00] ERROR: Wayland socket '/run/user/1000/wayland-0' doesn't exist; are you running a Wayland compositor?"
+          exit 1
+        fi
+        sleep 1; echo RUNNING > "$S/session"; echo "Android with user 0 is ready"
+        # Como el de verdad: queda vivo mientras Android está encendido (máx. 60 s en pruebas)
+        for _ in $(seq 300); do running || break; sleep 0.2; done ;;
+      stop)  echo STOPPED > "$S/session" ;;
+    esac ;;
+  app)
+    case "${2:-}" in
+      list) running || stopped_error
+            while IFS='|' read -r name pkg; do
+              printf 'Name: %s\npackageName: %s\ncategories:\n\tandroid.intent.category.LAUNCHER\n' "$name" "$pkg"
+            done < "$S/apps" ;;
+      install) running || stopped_error
+               b="$(basename "${3:?}" .apk)"; echo "App $b|com.ejemplo.${b//[^a-z]/}" >> "$S/apps" ;;
+      remove) running || stopped_error
+              grep -v "|${3:?}\$" "$S/apps" > "$S/apps.new"; mv "$S/apps.new" "$S/apps" ;;
+      launch) running || stopped_error ;;
+    esac ;;
+  prop)
+    running || stopped_error
+    case "${2:-}" in
+      get) grep "^${3:?}=" "$S/props" 2>/dev/null | cut -d= -f2- ;;
+      set) grep -v "^${3:?}=" "$S/props" > "$S/props.new" 2>/dev/null; echo "$3=${4:-}" >> "$S/props.new"; mv "$S/props.new" "$S/props" ;;
+    esac ;;
+  init)
+    type=VANILLA
+    while [[ $# -gt 0 ]]; do [[ "$1" == -s ]] && type="$2"; shift; done
+    # Igual que el de verdad (tools/helpers/http.py): MB descargados / MB totales, reescribiendo con \r
+    for mb in 80.25 360.50 640.00 801.75; do printf '\r[Downloading] %7s MB/801.75 MB       2.50 MB/s(approx.) ' "$mb"; sleep 0.2; done
+    echo
+    mkdir -p "$ROOT/var/lib/waydroid"
+    printf '[waydroid]\nimages_path = /var/lib/waydroid/images\nsystem_ota = https://ota.waydro.id/system/lineage/waydroid_x86_64/%s.json\n\n[properties]\n' "$type" \
+      > "$ROOT/var/lib/waydroid/waydroid.cfg"
+    echo "Done" ;;
+  shell) running || stopped_error; echo "android_id|3456789012345678901" ;;
+  show-full-ui|upgrade|log|logcat) running || [[ "$1" == upgrade || "$1" == log ]] || stopped_error; echo "ok" ;;
+  container) echo "ok" ;;
+  *) echo "uso: waydroid …"; exit 2 ;;
+esac

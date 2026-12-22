@@ -1,0 +1,42 @@
+name: "🤖 Android / Waydroid"
+description: "Android no enciende, no se descarga, una app no abre o Google Play no funciona · Android won't start, download, open an app, or Google Play fails"
+title: "[Android] "
+labels: ["android", "por revisar"]
+assignees: [Mbejutactico]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Mira primero la pestaña **Inicio**: si algún requisito tiene ✗, el botón de al lado te dice qué hacer.
+        El motivo exacto suele estar en **Mantenimiento → Ver el registro de Waydroid**.
+  - type: dropdown
+    id: que
+    attributes:
+      label: "¿Qué pasa? · What happens?"
+      options:
+        - "No se instala Waydroid · Waydroid won't install"
+        - "No se descarga Android · Android won't download"
+        - "Android no enciende o se apaga solo · Android won't start / stops"
+        - "Una app no se instala o no abre · An app won't install or open"
+        - "Google Play / dispositivo no certificado · Google Play / uncertified device"
+        - "Va lento o se ve mal · Slow or looks wrong"
+        - "Otro · Other"
+    validations:
+      required: true
+  - type: textarea
+    id: datos
+    attributes:
+      label: "Datos · Info"
+      description: |
+        Pega la salida de · Paste the output of:
+        ```
+        bash -c 'michadroid --version; waydroid -V; waydroid status; grep PRETTY_NAME /etc/os-release; uname -r; echo $XDG_SESSION_TYPE; grep -w binder /proc/filesystems; lsmod | grep -E "^(binder|nvidia) "; systemctl status waydroid-container --no-pager | head -12'
+        ```
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Registro de Waydroid · Waydroid log (Mantenimiento → Ver…, o `sudo tail -n 80 /var/lib/waydroid/waydroid.log`)"
+      render: text
