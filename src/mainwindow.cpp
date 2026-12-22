@@ -6,7 +6,9 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QCloseEvent>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QDate>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -137,6 +139,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_wd(new Waydroid
     m_tabs->addTab(buildSettings(), T("Ajustes"));
     m_playTab = buildPlay();
     m_tabs->addTab(m_playTab, QStringLiteral("Google Play"));
+    m_linuxTab = buildLinux();
+    m_tabs->addTab(m_linuxTab, T("Linux y Android"));
     m_tabs->addTab(buildMaintenance(), T("Mantenimiento"));
     v->addWidget(m_tabs, 1);
 
@@ -466,10 +470,347 @@ QWidget *MainWindow::buildMaintenance()
         edit->moveCursor(QTextCursor::End);
         dlg.exec();
     });
+    add(T("Hacer un respaldo de Android"),
+        T("Guarda en un archivo tus apps, sus datos y tus cuentas. Android se apaga mientras se guarda."),
+        T("Respaldar…"), &MainWindow::chooseBackup);
+    add(T("Restaurar un respaldo"), T("Vuelve Android a como estaba en un respaldo. Lo que tienes ahora se guarda aparte por si acaso."),
+        T("Restaurar…"), &MainWindow::chooseRestore);
+    add(T("Borrar la copia de antes de restaurar"), T("Al restaurar, lo que tenías quedó guardado aparte. Si todo anda bien, puedes borrarlo."),
+        T("Borrar copia…"), &MainWindow::deletePrevious);
+    m_previousCard = v->itemAt(v->count() - 1)->widget();
     add(T("Borrar Android y empezar de cero"), T("Borra Android, sus apps y sus datos. Waydroid queda instalado y puedes volver a descargar Android."),
         T("Borrar…"), &MainWindow::resetEverything);
     v->addStretch(1);
     return page;
+}
+
+// ------------------------------------------------------------------ Linux y Android
+
+static QString folderTitle(const QString &android)
+{
+    if (android == QLatin1String("Download")) return T("Descargas");
+    if (android == QLatin1String("Pictures")) return T("Imágenes");
+    if (android == QLatin1String("Music")) return T("Música");
+    if (android == QLatin1String("Movies")) return T("Videos");
+    return T("Documentos");
+}
+
+static QString defaultFolder(const QString &android)
+{
+    const QStandardPaths::StandardLocation loc =
+        android == QLatin1String("Download") ? QStandardPaths::DownloadLocation
+        : android == QLatin1String("Pictures") ? QStandardPaths::PicturesLocation
+        : android == QLatin1String("Music") ? QStandardPaths::MusicLocation
+        : android == QLatin1String("Movies") ? QStandardPaths::MoviesLocation : QStandardPaths::DocumentsLocation;
+    return QStandardPaths::writableLocation(loc);
+}
+
+QWidget *MainWindow::buildLinux()
+{
+    auto *page = new QWidget;
+    auto *v = new QVBoxLayout(page);
+    auto card = [&](const QString &title) {
+        auto *c = new QFrame;
+        c->setObjectName(QStringLiteral("card"));
+        auto *cv = new QVBoxLayout(c);
+        cv->setContentsMargins(14, 10, 14, 10);
+        cv->addWidget(label(title, "title"));
+        v->addWidget(c);
+        return cv;
+    };
+
+    // Carpetas compartidas
+    QVBoxLayout *f = card(T("Carpetas compartidas"));
+    f->addWidget(label(T("Lo que guardas en estas carpetas de Linux aparece en Android, y al revés. "
+                         "Por ejemplo, lo que descargas en Android queda en tu carpeta Descargas."), "dim"));
+    auto *grid = new QGridLayout;
+    int row = 0;
+    for (const QString &android : Checks::androidFolders()) {
+        auto *chk = new QCheckBox(folderTitle(android));
+        chk->setAccessibleName(T("Compartir %1 con Android").arg(folderTitle(android)));
+        m_folderChecks.insert(android, chk);
+        auto *path = label(QString(), "dim");
+        path->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_folderPaths.insert(android, path);
+        auto *change = new QPushButton(T("Cambiar…"));
+        change->setAccessibleName(T("Elegir otra carpeta para %1").arg(folderTitle(android)));
+        connect(change, &QPushButton::clicked, this, [this, android] {
+            const QString d = QFileDialog::getExistingDirectory(this, T("Elegir la carpeta de Linux"),
+                                                                m_folderPaths.value(android)->text());
+            if (!d.isEmpty()) {
+                setFolderPath(android, d);
+                m_folderChecks.value(android)->setChecked(true);
+            }
+        });
+        grid->addWidget(chk, row, 0);
+        grid->addWidget(path, row, 1);
+        grid->addWidget(change, row, 2);
+        ++row;
+    }
+    grid->setColumnStretch(1, 1);
+    f->addLayout(grid);
+    auto *fr = new QHBoxLayout;
+    m_foldersNote = label(QString(), "dim");
+    fr->addWidget(m_foldersNote, 1);
+    m_foldersApply = new QPushButton(T("Aplicar…"));
+    m_foldersApply->setAccessibleName(T("Aplicar las carpetas compartidas"));
+    connect(m_foldersApply, &QPushButton::clicked, this, [this] { applySharedFolders(); });
+    fr->addWidget(m_foldersApply);
+    f->addLayout(fr);
+
+    // Copiar y pegar
+    QVBoxLayout *c = card(T("Copiar y pegar"));
+    auto *cr = new QHBoxLayout;
+    m_clipState = label(QString());
+    cr->addWidget(m_clipState, 1);
+    m_clipInstall = new QPushButton(T("Instalar…"));
+    m_clipInstall->setAccessibleName(T("Instalar lo necesario para copiar y pegar"));
+    connect(m_clipInstall, &QPushButton::clicked, this, [this] { installClipboard(); });
+    cr->addWidget(m_clipInstall);
+    c->addLayout(cr);
+
+    // Apps ARM
+    QVBoxLayout *a = card(T("Apps y juegos para ARM"));
+    a->addWidget(label(T("Muchos juegos de Android solo existen para procesadores ARM (los de los celulares). "
+                         "Con la traducción ARM también funcionan en tu PC."), "dim"));
+    m_armState = label(QString());
+    a->addWidget(m_armState);
+    auto *ar = new QHBoxLayout;
+    m_armMain = new QPushButton;
+    connect(m_armMain, &QPushButton::clicked, this, [this] {
+        if (!m_sys.armBridge.isEmpty())
+            armAction(QStringLiteral("quitar"), m_sys.armBridge);
+        else
+            armAction(QStringLiteral("instalar"), Checks::recommendedBridge(m_sys.cpuVendor));
+    });
+    m_armOther = new QPushButton;
+    connect(m_armOther, &QPushButton::clicked, this, [this] {
+        const QString rec = Checks::recommendedBridge(m_sys.cpuVendor);
+        armAction(QStringLiteral("instalar"), rec == QLatin1String("libndk") ? QStringLiteral("libhoudini") : QStringLiteral("libndk"));
+    });
+    ar->addWidget(m_armMain);
+    ar->addWidget(m_armOther);
+    ar->addStretch(1);
+    a->addLayout(ar);
+    a->addWidget(label(T("Usa waydroid_script (una versión fija y verificada) y descarga unos 100 MB. Android se reinicia."), "dim"));
+    v->addStretch(1);
+    return page;
+}
+
+void MainWindow::setFolderPath(const QString &android, const QString &path)
+{
+    if (QLabel *l = m_folderPaths.value(android)) {
+        l->setText(path);
+        m_settings.setValue(QStringLiteral("carpetas/") + android, path);
+    }
+}
+
+void MainWindow::refreshLinux()
+{
+    if (!m_linuxTab)
+        return;
+    const bool ready = m_sys.initialized;
+    for (const QString &android : Checks::androidFolders()) {
+        QString path = m_settings.value(QStringLiteral("carpetas/") + android, defaultFolder(android)).toString();
+        bool shared = false;
+        for (const SharedFolder &sf : std::as_const(m_sys.shared)) {
+            if (sf.android == android) {
+                path = sf.path;
+                shared = true;
+            }
+        }
+        m_folderPaths.value(android)->setText(path);
+        m_folderChecks.value(android)->setChecked(shared);
+        m_folderChecks.value(android)->setEnabled(ready);
+    }
+    m_foldersApply->setEnabled(ready);
+    m_foldersNote->setText(!ready ? T("Primero descarga Android (pestaña «Inicio»).")
+                           : m_sys.shared.isEmpty() ? T("Ninguna compartida todavía. Pide la contraseña una vez y queda así al reiniciar.")
+                           : T("Compartidas: %1. Siguen así al reiniciar la PC.").arg([this] {
+                                 QStringList n;
+                                 for (const SharedFolder &sf : std::as_const(m_sys.shared))
+                                     n << folderTitle(sf.android);
+                                 return n.join(QStringLiteral(", "));
+                             }()));
+
+    const bool clipOk = m_sys.pyclip && m_sys.wlClipboard;
+    m_clipState->setText(clipOk ? T("✔ Funciona: lo que copias en Linux se puede pegar en Android, y al revés.")
+                                : T("Falta instalar python-pyclip y wl-clipboard para copiar y pegar entre Linux y Android."));
+    m_clipInstall->setVisible(!clipOk);
+
+    const QString rec = Checks::recommendedBridge(m_sys.cpuVendor);
+    const QString other = rec == QLatin1String("libndk") ? QStringLiteral("libhoudini") : QStringLiteral("libndk");
+    const QString cpu = m_sys.cpuVendor.isEmpty() ? QString() : T(" (recomendado para tu procesador %1)").arg(m_sys.cpuVendor);
+    if (!ready) {
+        m_armState->setText(T("Primero descarga Android (pestaña «Inicio»)."));
+    } else if (!m_sys.armBridge.isEmpty()) {
+        m_armState->setText(T("✔ Instalada: %1. Las apps y juegos para ARM ya funcionan.").arg(m_sys.armBridge));
+    } else {
+        m_armState->setText(T("No instalada: las apps y juegos que solo existen para ARM no abren o se cierran solos."));
+    }
+    if (!m_sys.armBridge.isEmpty()) {
+        m_armMain->setText(T("Quitar %1…").arg(m_sys.armBridge));
+        m_armMain->setAccessibleName(T("Quitar la traducción ARM %1").arg(m_sys.armBridge));
+        m_armOther->hide();
+    } else {
+        m_armMain->setText(T("Instalar %1%2…").arg(rec, cpu));
+        m_armMain->setAccessibleName(T("Instalar la traducción ARM %1").arg(rec));
+        m_armOther->setText(T("Instalar %1…").arg(other));
+        m_armOther->setAccessibleName(T("Instalar la traducción ARM %1").arg(other));
+        m_armOther->show();
+    }
+    m_armMain->setEnabled(ready);
+    m_armOther->setEnabled(ready);
+    if (m_previousCard)
+        m_previousCard->setVisible(m_sys.previousData);
+}
+
+QString MainWindow::linuxStateText() const
+{
+    return m_foldersNote->text() + QLatin1Char('\n') + m_clipState->text() + QLatin1Char('\n') + m_armState->text();
+}
+
+TaskDialog *MainWindow::runHelper(const QString &title, const QString &intro, const QStringList &args, int timeoutMs,
+                                  std::function<void(bool)> after, bool stopSession)
+{
+    const QStringList cmd = Waydroid::helperCommand(args);
+    if (cmd.value(4).isEmpty()) {
+        message(T("No se pudo preparar el ayudante de administrador."), true);
+        return nullptr;
+    }
+    auto *dlg = new TaskDialog(title, intro, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->show();
+    auto start = [this, dlg, cmd, timeoutMs, after] {
+        dlg->startAsRoot(m_wd, cmd, timeoutMs, [this, after](bool ok, const QString &) {
+            refreshAll();
+            if (after)
+                after(ok);
+        });
+    };
+    if (stopSession && m_status.running) {
+        // La sesión de Android es de tu usuario: se apaga como tú, antes de la parte de administrador
+        m_pending.clear();
+        m_wd->run({QStringLiteral("session"), QStringLiteral("stop")}, [start](int, const QString &) { start(); }, 60000);
+    } else {
+        start();
+    }
+    return dlg;
+}
+
+TaskDialog *MainWindow::applySharedFolders()
+{
+    QStringList args{QStringLiteral("carpetas")};
+    for (const QString &android : Checks::androidFolders()) {
+        if (m_folderChecks.value(android)->isChecked())
+            args << android + QLatin1Char('=') + m_folderPaths.value(android)->text();
+    }
+    return runHelper(T("Carpetas compartidas"), T("Se conectan las carpetas elegidas con Android y quedan así al reiniciar la PC."),
+                     args, 5 * 60 * 1000, [this](bool ok) {
+        if (ok)
+            message(m_sys.shared.isEmpty() ? T("Listo: ya no hay carpetas compartidas.")
+                                           : T("Listo: las carpetas quedaron compartidas con Android."));
+    });
+}
+
+TaskDialog *MainWindow::installClipboard()
+{
+    return runHelper(T("Copiar y pegar"), T("Se instalan python-pyclip y wl-clipboard, que Waydroid usa para compartir el portapapeles."),
+                     {QStringLiteral("portapapeles")}, 20 * 60 * 1000, [this](bool ok) {
+        if (ok)
+            message(T("Listo. Apaga y vuelve a encender Android para copiar y pegar entre los dos."));
+    });
+}
+
+TaskDialog *MainWindow::armAction(const QString &action, const QString &bridge)
+{
+    QString version = m_settings.value(QStringLiteral("androidRelease")).toString();
+    if (version != QLatin1String("11") && version != QLatin1String("13")) {
+        QMessageBox::information(this, QStringLiteral("MichaDroid"),
+                                 version.isEmpty() ? T("Enciende Android una vez para que MichaDroid sepa qué versión tiene, y prueba de nuevo.")
+                                                   : T("La traducción ARM sirve para Android 11 y 13, y tu Android es %1.").arg(version));
+        return nullptr;
+    }
+    const bool install = action == QLatin1String("instalar");
+    if (install && !m_sys.armBridge.isEmpty() && m_sys.armBridge != bridge) {
+        QMessageBox::information(this, QStringLiteral("MichaDroid"), T("Primero quita %1: no se pueden tener las dos.").arg(m_sys.armBridge));
+        return nullptr;
+    }
+    if (QMessageBox::question(this, QStringLiteral("MichaDroid"),
+                              install ? T("¿Instalar %1? Se descarga de internet (unos 100 MB) y Android se reinicia.").arg(bridge)
+                                      : T("¿Quitar %1? Las apps y juegos para ARM dejan de funcionar.").arg(bridge)) != QMessageBox::Yes)
+        return nullptr;
+    return runHelper(install ? T("Instalar la traducción ARM") : T("Quitar la traducción ARM"),
+                     install ? T("Se descarga e instala %1 con waydroid_script. Puede tardar unos minutos.").arg(bridge)
+                             : T("Se quita %1 de Android.").arg(bridge),
+                     {QStringLiteral("arm"), action, bridge, version}, 60 * 60 * 1000, [this, install](bool ok) {
+        if (ok)
+            message(install ? T("Listo: enciende Android y prueba tus apps para ARM.") : T("Listo: se quitó la traducción ARM."));
+    }, true);
+}
+
+TaskDialog *MainWindow::backupTo(const QString &file)
+{
+    return runHelper(T("Respaldo de Android"), T("Android se apaga y se guardan sus apps y datos en %1.").arg(file),
+                     {QStringLiteral("respaldar"), file}, 6 * 60 * 60 * 1000, [this, file](bool ok) {
+        if (ok)
+            message(T("Respaldo listo: %1").arg(file));
+    }, true);
+}
+
+TaskDialog *MainWindow::restoreFrom(const QString &file)
+{
+    return runHelper(T("Restaurar un respaldo"), T("Android se apaga y vuelve a como estaba en %1.").arg(file),
+                     {QStringLiteral("restaurar"), file}, 6 * 60 * 60 * 1000, [this](bool ok) {
+        if (ok)
+            message(T("Listo: Android volvió a como estaba en el respaldo. Lo anterior quedó guardado aparte (Mantenimiento)."));
+    }, true);
+}
+
+void MainWindow::chooseBackup()
+{
+    if (!m_sys.initialized) {
+        QMessageBox::information(this, QStringLiteral("MichaDroid"), T("Todavía no hay Android para respaldar."));
+        return;
+    }
+    const bool zstd = !QStandardPaths::findExecutable(QStringLiteral("zstd")).isEmpty();
+    const QString ext = zstd ? QStringLiteral(".tar.zst") : QStringLiteral(".tar.gz");
+    const QString suggested = QDir::homePath() + QStringLiteral("/android-respaldo-") +
+                              QDate::currentDate().toString(Qt::ISODate) + ext;
+    QString f = QFileDialog::getSaveFileName(this, T("Guardar el respaldo"), suggested,
+                                             T("Respaldo de MichaDroid (*.tar.zst *.tar.gz)"));
+    if (f.isEmpty())
+        return;
+    if (!f.endsWith(QLatin1String(".tar.zst")) && !f.endsWith(QLatin1String(".tar.gz")))
+        f += ext;
+    if (!f.startsWith(QDir::homePath() + QLatin1Char('/'))) {
+        QMessageBox::warning(this, QStringLiteral("MichaDroid"), T("Guarda el respaldo dentro de tu carpeta personal (o en un disco montado dentro de ella)."));
+        return;
+    }
+    backupTo(f);
+}
+
+void MainWindow::chooseRestore()
+{
+    const QString f = QFileDialog::getOpenFileName(this, T("Elegir un respaldo"), QDir::homePath(),
+                                                   T("Respaldo de MichaDroid (*.tar.zst *.tar.gz)"));
+    if (f.isEmpty())
+        return;
+    if (QMessageBox::warning(this, QStringLiteral("MichaDroid"),
+                             T("Las apps y datos que tiene Android ahora se reemplazan por los del respaldo.\n\n"
+                               "Lo que tienes ahora no se pierde: queda guardado aparte y lo puedes borrar después desde Mantenimiento.\n\n¿Restaurar?"),
+                             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+        return;
+    restoreFrom(f);
+}
+
+void MainWindow::deletePrevious()
+{
+    if (QMessageBox::question(this, QStringLiteral("MichaDroid"),
+                              T("¿Borrar la copia de Android de antes de restaurar? No se puede deshacer.")) != QMessageBox::Yes)
+        return;
+    runHelper(T("Borrar la copia anterior"), T("Se borra la copia de Android de antes de restaurar."),
+              {QStringLiteral("borrar-anterior")}, 10 * 60 * 1000);
 }
 
 // ------------------------------------------------------------------ estado
@@ -484,7 +825,7 @@ void MainWindow::refreshAll()
     checkContainerService();
     pollStatus();
     m_playTab->setEnabled(m_sys.systemType != QLatin1String("VANILLA") && m_sys.systemType != QLatin1String("FOSS"));
-    m_tabs->setTabToolTip(3, m_playTab->isEnabled() ? QString() : T("Tu Android no trae Google Play (se descargó sin Google)."));
+    m_tabs->setTabToolTip(m_tabs->indexOf(m_playTab), m_playTab->isEnabled() ? QString() : T("Tu Android no trae Google Play (se descargó sin Google)."));
     const auto props = m_sys.properties;
     m_settingSwitches.value(QStringLiteral("multi_windows"))->setOn(props.value(QStringLiteral("persist.waydroid.multi_windows")) == QLatin1String("true"));
     m_settingSwitches.value(QStringLiteral("suspend"))->setOn(props.value(QStringLiteral("persist.waydroid.suspend")) == QLatin1String("true"));
@@ -492,6 +833,7 @@ void MainWindow::refreshAll()
     m_height->setValue(props.value(QStringLiteral("persist.waydroid.height")).toInt());
     applyStatus(m_status);
     reloadApps();
+    refreshLinux();
 }
 
 QDialog *MainWindow::showMicha()
@@ -925,6 +1267,12 @@ void MainWindow::loadAndroidProps()
             }
         }, 20000);
     }
+    // La versión de Android (11, 13…): la traducción ARM depende de ella
+    m_wd->run({QStringLiteral("prop"), QStringLiteral("get"), QStringLiteral("ro.build.version.release")}, [this](int code, const QString &out) {
+        const QString v = out.trimmed().section(QLatin1Char('\n'), -1).trimmed();
+        if (code == 0 && WaydroidParse::errorIn(out).isEmpty() && !v.isEmpty() && v.size() < 8)
+            m_settings.setValue(QStringLiteral("androidRelease"), v.section(QLatin1Char('.'), 0, 0));
+    }, 20000);
 }
 
 void MainWindow::applyProperties()

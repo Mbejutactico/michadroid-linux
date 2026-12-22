@@ -7,6 +7,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
+#include <unistd.h>
 
 namespace WaydroidParse {
 
@@ -175,6 +176,29 @@ static void launch(QObject *owner, const QStringList &cmd, Waydroid::Done done, 
     if (timeoutMs > 0)
         timer->start(timeoutMs);
     p->start(cmd.value(0), cmd.mid(1));
+}
+
+QString Waydroid::rootHelper()
+{
+    QString dir = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    if (dir.isEmpty() || !QFileInfo(dir).isDir())
+        dir = QDir::tempPath() + QStringLiteral("/michadroid-%1").arg(QString::number(getuid()));
+    dir += QStringLiteral("/michadroid");
+    if (!QDir().mkpath(dir))
+        return {};
+    QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    const QString path = dir + QStringLiteral("/michadroid-root");
+    QFile::remove(path);
+    if (!QFile::copy(QStringLiteral(":/michadroid-root.sh"), path))
+        return {};
+    QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+    return path;
+}
+
+QStringList Waydroid::helperCommand(const QStringList &args)
+{
+    return QStringList{QStringLiteral("/usr/bin/env"), QStringLiteral("MICHADROID_VERSION=" MICHADROID_VERSION),
+                       QStringLiteral("PYTHONUNBUFFERED=1"), QStringLiteral("/bin/bash"), rootHelper()} + args;
 }
 
 QStringList Waydroid::unbuffered(const QStringList &program)

@@ -54,6 +54,11 @@ public:
     // y sesiones cuyo proceso inicial no recoge a los hijos huérfanos)
     static bool processAlive(qint64 pid);
     static QStringList rootCommand(const QStringList &program);
+    // El ayudante de administrador (data/michadroid-root.sh, dentro del programa) copiado a una carpeta
+    // privada (solo tu usuario), para ejecutarlo con pkexec. Vacío si no se pudo.
+    static QString rootHelper();
+    // "bash michadroid-root ARGS" (con la versión de MichaDroid), listo para runAsRoot o TaskDialog
+    static QStringList helperCommand(const QStringList &args);
     // waydroid es Python: sin esto, el avance de las descargas llega todo junto al final
     static QStringList unbuffered(const QStringList &program);
 };

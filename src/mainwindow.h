@@ -20,6 +20,8 @@ class QVBoxLayout;
 class Switch;
 class QDialog;
 class QToolButton;
+class QCheckBox;
+class TaskDialog;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -45,6 +47,15 @@ public:
     void resetEverything();             // Mantenimiento → Borrar… (pide escribir BORRAR)
     QToolButton *logoButton() const { return m_logo; }
     QDialog *showMicha();               // la sorpresa: 7 clics seguidos en el logo
+    // Linux y Android (también para pruebas)
+    QCheckBox *folderCheck(const QString &android) const { return m_folderChecks.value(android); }
+    void setFolderPath(const QString &android, const QString &path);
+    TaskDialog *applySharedFolders();   // pide la contraseña y comparte las carpetas marcadas
+    TaskDialog *installClipboard();
+    TaskDialog *armAction(const QString &action, const QString &bridge);   // instalar|quitar, libndk|libhoudini
+    TaskDialog *backupTo(const QString &file);
+    TaskDialog *restoreFrom(const QString &file);
+    QString linuxStateText() const;     // resumen de la pestaña Linux y Android
 
 protected:
     void closeEvent(QCloseEvent *ev) override;
@@ -55,6 +66,14 @@ private:
     QWidget *buildSettings();
     QWidget *buildPlay();
     QWidget *buildMaintenance();
+    QWidget *buildLinux();
+    void refreshLinux();
+    void chooseBackup();
+    void chooseRestore();
+    void deletePrevious();
+    // Apaga la sesión de Android (como tu usuario) y después ejecuta el ayudante como administrador
+    TaskDialog *runHelper(const QString &title, const QString &intro, const QStringList &args, int timeoutMs,
+                          std::function<void(bool)> after = {}, bool stopSession = false);
     void rebuildChecklist();
     void applyStatus(const WaydroidStatus &st);
     void setAndroid(bool on);
@@ -101,6 +120,11 @@ private:
     QSpinBox *m_width = nullptr, *m_height = nullptr;
     QComboBox *m_trayKind = nullptr, *m_language = nullptr;
     QHash<QString, Switch *> m_settingSwitches;
+    QHash<QString, QCheckBox *> m_folderChecks;
+    QHash<QString, QLabel *> m_folderPaths;
+    QLabel *m_foldersNote = nullptr, *m_clipState = nullptr, *m_armState = nullptr;
+    QPushButton *m_foldersApply = nullptr, *m_clipInstall = nullptr, *m_armMain = nullptr, *m_armOther = nullptr;
+    QWidget *m_previousCard = nullptr, *m_linuxTab = nullptr;
     QSystemTrayIcon *m_tray = nullptr;
     QMenu *m_trayMenu = nullptr;
     bool m_quitting = false, m_toldTray = false;

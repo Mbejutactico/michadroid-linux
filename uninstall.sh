@@ -7,6 +7,14 @@ info() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 
 pkill -x michadroid 2>/dev/null && sleep 1
 
+# Carpetas compartidas: el servicio que las conecta al encender la PC es del sistema
+if [[ -f /etc/michadroid/carpetas.conf ]] && grep -q "^$(id -un)	" /etc/michadroid/carpetas.conf \
+   && [[ -x /usr/local/libexec/michadroid-root ]]; then
+  info "Quitando tus carpetas compartidas con Android (pide la contraseña)..."
+  pkexec /usr/local/libexec/michadroid-root carpetas \
+    || echo "No se quitaron: hazlo luego desde MichaDroid (Linux y Android → desmarcar todo → Aplicar)."
+fi
+
 rm -f  "$HOME/.local/bin/michadroid"
 rm -f  "$HOME/.local/share/applications/michadroid.desktop"
 rm -f  "$HOME/.local/share/icons/hicolor/scalable/apps/michadroid.svg"
