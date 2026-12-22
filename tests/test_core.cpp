@@ -18,6 +18,12 @@ class TestCore : public QObject {
         QVERIFY(f.open(QIODevice::WriteOnly));
         f.write(data);
     }
+    static void writeAbs(const QString &path, const QByteArray &data)
+    {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(data);
+    }
 private Q_SLOTS:
     void estado()
     {
@@ -143,6 +149,75 @@ private Q_SLOTS:
         QCOMPARE(s.systemType, QStringLiteral("VANILLA"));
         qunsetenv("MICHADROID_ROOT");
         qunsetenv("MICHADROID_WAYDROID");
+    }
+
+    void linuxYAndroid()
+    {
+        QCOMPARE(Checks::cpuVendor(QStringLiteral("processor\t: 0\nvendor_id\t: AuthenticAMD\ncpu family\t: 25\n")), QStringLiteral("AMD"));
+        QCOMPARE(Checks::cpuVendor(QStringLiteral("vendor_id : GenuineIntel\n")), QStringLiteral("Intel"));
+        QCOMPARE(Checks::cpuVendor(QStringLiteral("CPU implementer : 0x41\n")), QString());
+        QCOMPARE(Checks::recommendedBridge(QStringLiteral("AMD")), QStringLiteral("libndk"));
+        QCOMPARE(Checks::recommendedBridge(QStringLiteral("Intel")), QStringLiteral("libhoudini"));
+        QCOMPARE(Checks::recommendedBridge(QString()), QStringLiteral("libndk"));
+        QMap<QString, QString> p;
+        QCOMPARE(Checks::armBridge(p), QString());
+        p.insert(QStringLiteral("ro.dalvik.vm.native.bridge"), QStringLiteral("libndk_translation.so"));
+        QCOMPARE(Checks::armBridge(p), QStringLiteral("libndk"));
+        p.insert(QStringLiteral("ro.dalvik.vm.native.bridge"), QStringLiteral("libhoudini.so"));
+        QCOMPARE(Checks::armBridge(p), QStringLiteral("libhoudini"));
+        p.insert(QStringLiteral("ro.dalvik.vm.native.bridge"), QStringLiteral("0"));
+        QCOMPARE(Checks::armBridge(p), QString());
+        const QString conf = QStringLiteral("yo\t/home/yo/Descargas\tDownload\notra\t/home/otra/Música\tMusic\n"
+                                            "yo\t/home/yo/Música\tMusic\nyo\trelativa\tPictures\nyo\t/home/yo/x\tSystem\n\n");
+        const QList<SharedFolder> mine = Checks::sharedFolders(conf, QStringLiteral("yo"));
+        QCOMPARE(mine.size(), 2);                                       // ni la relativa ni la de nombre raro
+        QCOMPARE(mine.at(0), (SharedFolder{QStringLiteral("Download"), QStringLiteral("/home/yo/Descargas")}));
+        QCOMPARE(mine.at(1).android, QStringLiteral("Music"));
+        QCOMPARE(Checks::sharedFolders(conf, QStringLiteral("nadie")).size(), 0);
+        QVERIFY(!Checks::userName().isEmpty());
+        // Con un sistema falso: procesador, traducción ARM, portapapeles y carpetas
+        QTemporaryDir root;
+        qputenv("MICHADROID_ROOT", root.path().toUtf8());
+        QDir().mkpath(root.path() + QStringLiteral("/proc"));
+        QDir().mkpath(root.path() + QStringLiteral("/var/lib/waydroid"));
+        QDir().mkpath(root.path() + QStringLiteral("/etc/michadroid"));
+        writeAbs(root.path() + QStringLiteral("/proc/cpuinfo"), "vendor_id\t: GenuineIntel\n");
+        writeAbs(root.path() + QStringLiteral("/var/lib/waydroid/waydroid.cfg"),
+              "[waydroid]\n[properties]\nro.dalvik.vm.native.bridge = libhoudini.so\n");
+        writeAbs(root.path() + QStringLiteral("/etc/michadroid/carpetas.conf"),
+              (Checks::userName() + QStringLiteral("\t/home/x/Descargas\tDownload\n")).toUtf8());
+        qputenv("MICHADROID_PYTHON", "/bin/true");
+        qputenv("MICHADROID_WLCOPY", "/bin/true");
+        SystemInfo s = Checks::detect();
+        QCOMPARE(s.cpuVendor, QStringLiteral("Intel"));
+        QCOMPARE(s.armBridge, QStringLiteral("libhoudini"));
+        QVERIFY(s.pyclip && s.wlClipboard);
+        QCOMPARE(s.shared.size(), 1);
+        qputenv("MICHADROID_PYTHON", "/bin/false");
+        qputenv("MICHADROID_WLCOPY", "/no/existe");
+        s = Checks::detect();
+        QVERIFY(!s.pyclip && !s.wlClipboard);
+        qunsetenv("MICHADROID_PYTHON");
+        qunsetenv("MICHADROID_WLCOPY");
+        qunsetenv("MICHADROID_ROOT");
+    }
+
+    void ayudanteDentroDelPrograma()
+    {
+        const QString path = Waydroid::rootHelper();
+        QVERIFY(!path.isEmpty());
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray text = f.readAll();
+        QVERIFY(text.startsWith("#!/usr/bin/env bash"));
+        QVERIFY(text.contains("ws_manifiesto"));
+        QCOMPARE(QFileInfo(path).permissions() & (QFileDevice::ReadGroup | QFileDevice::ReadOther | QFileDevice::WriteGroup
+                                                  | QFileDevice::WriteOther), QFileDevice::Permissions());   // solo tu usuario
+        const QStringList cmd = Waydroid::helperCommand({QStringLiteral("respaldar"), QStringLiteral("/home/yo/r.tar.gz")});
+        QCOMPARE(cmd.value(3), QStringLiteral("/bin/bash"));
+        QCOMPARE(cmd.value(4), path);
+        QCOMPARE(cmd.mid(5), (QStringList{QStringLiteral("respaldar"), QStringLiteral("/home/yo/r.tar.gz")}));
+        QVERIFY(cmd.value(1).startsWith(QLatin1String("MICHADROID_VERSION=")));
     }
 
     void comandosConElWaydroidFalso()

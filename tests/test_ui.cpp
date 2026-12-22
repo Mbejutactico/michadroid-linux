@@ -15,7 +15,33 @@
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QCheckBox>
+#include <QMessageBox>
+#include <QPushButton>
 #include <QtTest>
+#include "checks.h"
+
+// Contesta la próxima ventanita de pregunta (QMessageBox) con el botón indicado
+static void contestar(QMessageBox::StandardButton b)
+{
+    QTimer::singleShot(300, [b] {
+        for (QWidget *w : QApplication::topLevelWidgets())
+            if (auto *m = qobject_cast<QMessageBox *>(w); m && m->isVisible()) {
+                if (QAbstractButton *btn = m->button(b))
+                    btn->click();
+                else
+                    m->accept();
+            }
+    });
+}
+
+static void escribir(const QString &path, const QByteArray &data)
+{
+    QDir().mkpath(QFileInfo(path).path());
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(data);
+}
 
 class TestUi : public QObject {
     Q_OBJECT
@@ -181,6 +207,134 @@ private Q_SLOTS:
         f.close();
         sw->click();
         QVERIFY(!QFile::exists(MainWindow::autostartFile()));
+    }
+
+    void linuxYAndroidPestana()
+    {
+        QCOMPARE(win->tabs()->tabText(4), QStringLiteral("Linux y Android"));
+        QCOMPARE(win->tabs()->tabText(5), QStringLiteral("Mantenimiento"));
+        QCOMPARE(win->tabs()->tabText(3), QStringLiteral("Google Play"));
+        for (const QString &n : Checks::androidFolders()) {
+            QVERIFY(win->folderCheck(n));
+            QVERIFY(!QAccessible::queryAccessibleInterface(win->folderCheck(n))->text(QAccessible::Name).isEmpty());
+        }
+    }
+
+    void carpetasCompartidas()
+    {
+        // El ayudante, en modo prueba, trabaja dentro de MICHADROID_ROOT: casa en <raíz>/home/<usuario>
+        const QString casa = root.path() + QStringLiteral("/home/") + Checks::userName();
+        QVERIFY(QDir().mkpath(casa + QStringLiteral("/Descargas")));
+        QVERIFY(QDir().mkpath(casa + QStringLiteral("/Música")));
+        QVERIFY(QDir().mkpath(casa + QStringLiteral("/.local/share/waydroid/data/media/0/Download")));
+        win->refreshAll();
+        QVERIFY(win->folderCheck(QStringLiteral("Download"))->isEnabled());
+        QVERIFY(win->linuxStateText().contains(QStringLiteral("Ninguna compartida")));
+        win->setFolderPath(QStringLiteral("Download"), casa + QStringLiteral("/Descargas"));
+        win->folderCheck(QStringLiteral("Download"))->setChecked(true);
+        win->setFolderPath(QStringLiteral("Music"), casa + QStringLiteral("/Música"));
+        win->folderCheck(QStringLiteral("Music"))->setChecked(true);
+        TaskDialog *dlg = win->applySharedFolders();
+        QVERIFY(dlg);
+        QTRY_VERIFY_WITH_TIMEOUT(dlg->finished(), 10000);
+        QFile conf(root.path() + QStringLiteral("/etc/michadroid/carpetas.conf"));
+        QVERIFY(conf.open(QIODevice::ReadOnly));
+        const QString text = QString::fromUtf8(conf.readAll());
+        QVERIFY2(text.contains(casa + QStringLiteral("/Descargas\tDownload")), qPrintable(text));
+        QVERIFY(text.contains(casa + QStringLiteral("/Música\tMusic")));
+        QTRY_VERIFY_WITH_TIMEOUT(win->linuxStateText().contains(QStringLiteral("Compartidas: Descargas, Música")), 5000);
+        QVERIFY(win->folderCheck(QStringLiteral("Download"))->isChecked());
+        dlg->close();
+        // Ninguna marcada: se quitan todas
+        for (const QString &n : Checks::androidFolders())
+            win->folderCheck(n)->setChecked(false);
+        dlg = win->applySharedFolders();
+        QTRY_VERIFY_WITH_TIMEOUT(dlg->finished(), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(root.path() + QStringLiteral("/etc/michadroid/carpetas.conf")), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(win->linuxStateText().contains(QStringLiteral("Ninguna compartida")), 5000);
+        dlg->close();
+    }
+
+    void copiarYPegar()
+    {
+        qputenv("MICHADROID_PYTHON", "/bin/false");
+        win->refreshAll();
+        QVERIFY(win->linuxStateText().contains(QStringLiteral("Falta instalar python-pyclip")));
+        QFile::remove(root.path() + QStringLiteral("/acciones.log"));
+        TaskDialog *dlg = win->installClipboard();
+        QTRY_VERIFY_WITH_TIMEOUT(dlg->finished(), 10000);
+        QFile log(root.path() + QStringLiteral("/acciones.log"));
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        QVERIFY(log.readAll().contains("python-pyclip wl-clipboard"));
+        dlg->close();
+        qputenv("MICHADROID_PYTHON", "/bin/true");
+        qputenv("MICHADROID_WLCOPY", "/bin/true");
+        win->refreshAll();
+        QVERIFY(win->linuxStateText().contains(QStringLiteral("Funciona")));
+        qunsetenv("MICHADROID_PYTHON");
+        qunsetenv("MICHADROID_WLCOPY");
+    }
+
+    void traduccionArm()
+    {
+        const QString cfgPath = root.path() + QStringLiteral("/var/lib/waydroid/waydroid.cfg");
+        QFile cfg(cfgPath);
+        QVERIFY(cfg.open(QIODevice::ReadOnly));
+        const QByteArray original = cfg.readAll();
+        cfg.close();
+        win->refreshAll();
+        QVERIFY(win->linuxStateText().contains(QStringLiteral("No instalada")));
+        // Sin saber la versión de Android, avisa y no hace nada
+        QSettings st(QStringLiteral("michadroid"), QStringLiteral("michadroid"));
+        st.remove(QStringLiteral("androidRelease"));
+        contestar(QMessageBox::Ok);
+        QVERIFY(!win->armAction(QStringLiteral("instalar"), QStringLiteral("libndk")));
+        st.setValue(QStringLiteral("androidRelease"), QStringLiteral("9"));
+        contestar(QMessageBox::Ok);
+        QVERIFY(!win->armAction(QStringLiteral("instalar"), QStringLiteral("libndk")));
+        // Android 13: pregunta y ejecuta waydroid_script con lo elegido
+        st.setValue(QStringLiteral("androidRelease"), QStringLiteral("13"));
+        QFile::remove(root.path() + QStringLiteral("/acciones.log"));
+        contestar(QMessageBox::No);
+        QVERIFY(!win->armAction(QStringLiteral("instalar"), QStringLiteral("libndk")));
+        contestar(QMessageBox::Yes);
+        TaskDialog *dlg = win->armAction(QStringLiteral("instalar"), QStringLiteral("libndk"));
+        QVERIFY(dlg);
+        QTRY_VERIFY_WITH_TIMEOUT(dlg->finished(), 15000);
+        QFile log(root.path() + QStringLiteral("/acciones.log"));
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        QVERIFY(log.readAll().contains("waydroid_script instalar libndk 13"));
+        dlg->close();
+        // Instalada (waydroid_script lo anota en waydroid.cfg)
+        escribir(cfgPath, original + "ro.dalvik.vm.native.bridge = libndk_translation.so\n");
+        win->refreshAll();
+        QVERIFY(win->linuxStateText().contains(QStringLiteral("Instalada: libndk")));
+        // No se pueden tener las dos
+        contestar(QMessageBox::Ok);
+        QVERIFY(!win->armAction(QStringLiteral("instalar"), QStringLiteral("libhoudini")));
+        escribir(cfgPath, original);
+        win->refreshAll();
+    }
+
+    void respaldoYRestauracion()
+    {
+        const QString casa = root.path() + QStringLiteral("/home/") + Checks::userName();
+        const QString datos = casa + QStringLiteral("/.local/share/waydroid/data");
+        escribir(datos + QStringLiteral("/data/com.ejemplo/prefs.xml"), "original");
+        const QString archivo = casa + QStringLiteral("/respaldo.tar.gz");
+        TaskDialog *dlg = win->backupTo(archivo);
+        QTRY_VERIFY_WITH_TIMEOUT(dlg->finished(), 20000);
+        QVERIFY(QFileInfo(archivo).size() > 0);
+        QTRY_VERIFY_WITH_TIMEOUT(win->messageText().contains(QStringLiteral("Respaldo listo")), 5000);
+        dlg->close();
+        escribir(datos + QStringLiteral("/data/com.ejemplo/prefs.xml"), "cambiado");
+        dlg = win->restoreFrom(archivo);
+        QTRY_VERIFY_WITH_TIMEOUT(dlg->finished(), 20000);
+        QFile f(datos + QStringLiteral("/data/com.ejemplo/prefs.xml"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), QByteArray("original"));
+        QVERIFY(QFile::exists(casa + QStringLiteral("/.local/share/waydroid/data.anterior/data/com.ejemplo/prefs.xml")));
+        dlg->close();
     }
 
     void borrarTodo()

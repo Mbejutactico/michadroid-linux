@@ -2,9 +2,13 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QFileInfo>
 #include <QRegularExpression>
+#include <QProcess>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <pwd.h>
+#include <unistd.h>
 
 namespace Checks {
 
@@ -66,6 +70,70 @@ QMap<QString, QString> cfgProperties(const QString &text)
     return props;
 }
 
+QString cpuVendor(const QString &cpuinfo)
+{
+    static const QRegularExpression re(QStringLiteral("^vendor_id\\s*:\\s*(\\S+)"), QRegularExpression::MultilineOption);
+    const QString v = re.match(cpuinfo).captured(1);
+    if (v == QLatin1String("AuthenticAMD") || v == QLatin1String("HygonGenuine"))
+        return QStringLiteral("AMD");
+    if (v == QLatin1String("GenuineIntel"))
+        return QStringLiteral("Intel");
+    return {};
+}
+
+QString armBridge(const QMap<QString, QString> &props)
+{
+    const QString b = props.value(QStringLiteral("ro.dalvik.vm.native.bridge"));
+    if (b.startsWith(QLatin1String("libndk")))
+        return QStringLiteral("libndk");
+    if (b.startsWith(QLatin1String("libhoudini")))
+        return QStringLiteral("libhoudini");
+    return {};
+}
+
+QString recommendedBridge(const QString &vendor)
+{
+    return vendor == QLatin1String("Intel") ? QStringLiteral("libhoudini") : QStringLiteral("libndk");
+}
+
+QStringList androidFolders()
+{
+    return {QStringLiteral("Download"), QStringLiteral("Pictures"), QStringLiteral("Music"), QStringLiteral("Movies"),
+            QStringLiteral("Documents")};
+}
+
+QList<SharedFolder> sharedFolders(const QString &text, const QString &user)
+{
+    QList<SharedFolder> out;
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (const QString &line : lines) {
+        const QStringList f = line.split(QLatin1Char('\t'));
+        if (f.size() == 3 && f.at(0) == user && androidFolders().contains(f.at(2)) && f.at(1).startsWith(QLatin1Char('/')))
+            out << SharedFolder{f.at(2), f.at(1)};
+    }
+    return out;
+}
+
+QString userName()
+{
+    if (const passwd *pw = getpwuid(getuid()))
+        return QString::fromLocal8Bit(pw->pw_name);
+    return qEnvironmentVariable("USER");
+}
+
+// ¿Python puede importar pyclip? (Waydroid lo usa para copiar y pegar). MICHADROID_PYTHON: para las pruebas.
+static bool pythonHasPyclip()
+{
+    QString py = qEnvironmentVariable("MICHADROID_PYTHON");
+    if (py.isEmpty())
+        py = QStandardPaths::findExecutable(QStringLiteral("python3"));
+    if (py.isEmpty())
+        return false;
+    QProcess p;
+    p.start(py, {QStringLiteral("-c"), QStringLiteral("import pyclip")});
+    return p.waitForFinished(5000) && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+}
+
 bool binderModuleAvailable(const QString &release)
 {
     const QString base = root() + QStringLiteral("/lib/modules/") + release;
@@ -96,6 +164,17 @@ SystemInfo detect()
     s.systemType = cfgSystemType(cfg);
     s.properties = cfgProperties(cfg);
     s.nvidia = modulesHaveNvidia(readFile(QStringLiteral("/proc/modules")));
+    s.cpuVendor = cpuVendor(readFile(QStringLiteral("/proc/cpuinfo")));
+    s.armBridge = armBridge(s.properties);
+    s.pyclip = pythonHasPyclip();
+    s.wlClipboard = !qEnvironmentVariable("MICHADROID_WLCOPY").isEmpty()
+        ? QFile::exists(qEnvironmentVariable("MICHADROID_WLCOPY"))
+        : !QStandardPaths::findExecutable(QStringLiteral("wl-copy")).isEmpty();
+    s.shared = sharedFolders(readFile(QStringLiteral("/etc/michadroid/carpetas.conf")), userName());
+    QString data = qEnvironmentVariable("XDG_DATA_HOME");
+    if (data.isEmpty())
+        data = QDir::homePath() + QStringLiteral("/.local/share");
+    s.previousData = QFileInfo::exists(data + QStringLiteral("/waydroid/data.anterior"));
     for (const char *pm : {"pacman", "dnf", "zypper", "apt-get"}) {
         if (!QStandardPaths::findExecutable(QLatin1String(pm)).isEmpty()) {
             s.packageManager = QLatin1String(pm);

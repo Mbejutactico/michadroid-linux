@@ -1,6 +1,7 @@
 # Pruebas automáticas en cada cambio a master y en cada pull request.
 # Ubuntu 24.04 (Qt 6.4, la versión mínima) y Arch Linux (Qt y GCC recientes, como CachyOS),
-# con una comprobación contra el paquete «waydroid» de verdad de Arch.
+# con una comprobación contra el paquete «waydroid» de verdad de Arch, el paquete de AUR armado con makepkg
+# y waydroid_script de GitHub comparado con la versión verificada que usa MichaDroid.
 name: CI
 
 on:
@@ -40,12 +41,12 @@ jobs:
         run: cd build && ctest --output-on-failure
 
       - name: Las pruebas no tocaron el sistema
-        run: test ! -e /var/lib/waydroid
+        run: test ! -e /var/lib/waydroid && test ! -e /etc/michadroid && test ! -e /usr/local/libexec/michadroid-root
 
       - name: Scripts de shell (bash -n y shellcheck)
         run: |
-          for f in install.sh uninstall.sh tests/fake-waydroid tests/*.sh; do bash -n "$f"; done
-          shellcheck -S warning install.sh uninstall.sh tests/fake-waydroid tests/*.sh
+          for f in install.sh uninstall.sh tests/fake-waydroid tests/*.sh data/michadroid-root.sh scripts/*.sh; do bash -n "$f"; done
+          shellcheck -S warning install.sh uninstall.sh tests/fake-waydroid tests/*.sh data/michadroid-root.sh scripts/*.sh
 
       - name: Plantillas de issues
         run: python3 -c 'import glob, yaml; [print("OK", f) or yaml.safe_load(open(f)) for f in sorted(glob.glob(".github/**/*.yml", recursive=True))]'
@@ -66,7 +67,9 @@ jobs:
       image: archlinux:base-20261213.0.638843@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c
     steps:
       - name: Paquetes de la distro (incluido waydroid, del repositorio extra)
-        run: pacman -Syu --noconfirm --needed base-devel cmake ninja qt6-base waydroid noto-fonts
+        run: |
+          pacman -Syu --noconfirm --needed base-devel cmake ninja qt6-base waydroid noto-fonts git desktop-file-utils \
+            acl python-pyclip wl-clipboard python-requests python-tqdm zstd
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,6 +89,56 @@ jobs:
           chmod -R a+rX "$GITHUB_WORKSPACE"
           su prueba -c "XDG_SESSION_TYPE=wayland tests/real-cli.sh /usr/bin/waydroid build/michadroid"
           cp /tmp/michadroid-real.png captura-waydroid-real.png
+
+      - name: Paquete de AUR (makepkg, instalar y abrir)
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD"
+          version="$(sed -n 's/^project(michadroid VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)"
+          useradd -m armador
+          mkdir -p /tmp/pkg
+          git archive --format=tar.gz --prefix="michadroid-$version/" -o "/tmp/pkg/michadroid-$version.tar.gz" HEAD
+          sum="$(sha256sum "/tmp/pkg/michadroid-$version.tar.gz" | cut -d' ' -f1)"
+          scripts/render-pkgbuild.sh "$version" "$sum" /tmp/pkg/PKGBUILD      # lo mismo que hace el Release
+          # el código de este commit en vez del de GitHub (que se publica recién con el release)
+          sed -i "s|^source=.*|source=(\"michadroid-$version.tar.gz\")|" /tmp/pkg/PKGBUILD
+          chown -R armador: /tmp/pkg
+          su armador -c "cd /tmp/pkg && makepkg --nodeps --noconfirm && makepkg --printsrcinfo > .SRCINFO"
+          cat /tmp/pkg/.SRCINFO
+          pacman -U --noconfirm /tmp/pkg/michadroid-*.pkg.tar.zst
+          pacman -Ql michadroid
+          desktop-file-validate /usr/share/applications/michadroid.desktop
+          test "$(michadroid --version)" = "MichaDroid $version"
+
+      - name: waydroid_script de GitHub es la versión verificada
+        run: |
+          set -euo pipefail
+          commit="$(sed -n 's/^WS_COMMIT=//p' data/michadroid-root.sh)"
+          mkdir -p /tmp/ws && cd /tmp/ws
+          curl -fsSL --retry 3 "https://codeload.github.com/casualsnek/waydroid_script/tar.gz/$commit" | tar -xz
+          cd "waydroid_script-$commit"
+          sed -n '/^ws_manifiesto/,/^MANIFEST$/p' "$GITHUB_WORKSPACE/data/michadroid-root.sh" | grep -E '^[0-9a-f]{64}  ' | sha256sum -c -
+          # Lo que ejecuta MichaDroid: main.py con InquirerPy reemplazado, sin tocar el sistema
+          python3 - <<'PY'
+          import argparse, sys, types
+          for n in ("InquirerPy", "InquirerPy.base", "InquirerPy.base.control", "InquirerPy.separator"):
+              sys.modules[n] = types.ModuleType(n)
+          sys.modules["InquirerPy"].inquirer = None
+          sys.modules["InquirerPy.base.control"].Choice = object
+          sys.modules["InquirerPy.separator"].Separator = object
+          sys.path.insert(0, ".")
+          import main
+          from stuff.ndk import Ndk
+          from stuff.houdini import Houdini
+          calls = []
+          main.container.use_overlayfs = lambda: True
+          main.container.upgrade = lambda: calls.append("upgrade")
+          Ndk.install = Houdini.install = lambda self: calls.append(self.id)
+          for t in ("libndk", "libhoudini"):
+              main.install_app(argparse.Namespace(app=[t], android_version="13", microg_variant="Standard", ca_cert_file=None))
+          assert calls == ["libndk", "upgrade", "libhoudini", "upgrade"], calls
+          print("OK", calls)
+          PY
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -25,13 +25,20 @@
 - **Apps:** buscar, abrir (doble clic), **instalar APK** y desinstalar
 - **Ajustes de Android:** cada app en su propia ventana, pausar Android cuando no se usa, tamaño de la ventana
 - **Google Play:** obtiene tu Android ID con un clic y abre la página de registro de Google
+- **Carpetas compartidas entre Linux y Android:** Descargas, Imágenes, Música, Videos y Documentos (o la carpeta que elijas). Lo que guardas de un lado aparece del otro y **sigue así al reiniciar la PC**
+- **Copiar y pegar entre Linux y Android:** instala `python-pyclip` y `wl-clipboard` con un botón (Waydroid los usa para compartir el portapapeles)
+- **Apps y juegos para ARM:** instala la traducción ARM con un botón: **libndk** (recomendada en AMD) o **libhoudini** (en Intel), usando [waydroid_script](https://github.com/casualsnek/waydroid_script) en una versión fija cuyos archivos se comprueban antes de ejecutar nada
+- **Respaldo y restauración:** guarda en un archivo tus apps, sus datos y tus cuentas, y vuelve a ese estado cuando quieras. Al restaurar, lo que tenías queda guardado aparte por si acaso
+
 - **Mantenimiento:** actualizar Android, reiniciar el contenedor, ver el registro de Waydroid y **borrar Android para empezar de cero** (pide escribir BORRAR)
 - **Si Android no enciende, dice por qué** al instante (el error real de Waydroid), sin esperar
 - **Junto al reloj:** encender/apagar, abrir tus apps desde el menú y abrir MichaDroid al iniciar sesión
 - Interfaz en **español o inglés**
 - **Accesible:** los controles tienen nombre para lectores de pantalla y se usan con el teclado (Tab y Espacio)
 
-Las tareas de administrador (instalar, descargar Android, borrar) usan la **ventanita de contraseña del sistema** (pkexec). MichaDroid no instala nada con permisos de root por su cuenta.
+<p align="center"><img src="screenshots/es-linux.png" alt="Pestaña Linux y Android: carpetas compartidas, copiar y pegar y apps para ARM" width="520"></p>
+
+Las tareas de administrador (instalar, descargar Android, carpetas compartidas, respaldos, traducción ARM, borrar) usan la **ventanita de contraseña del sistema** (pkexec). MichaDroid no instala nada con permisos de root por su cuenta.
 
 ### Instalación
 
@@ -42,6 +49,14 @@ tar xzf michadroid-*-x86_64.tar.gz
 cd michadroid-*/
 bash install.sh
 ```
+
+**Arch, CachyOS y Manjaro (AUR):**
+
+```bash
+paru -S michadroid          # o yay -S michadroid, cuando esté publicado en AUR
+```
+
+Cada release trae también su `PKGBUILD`: en una carpeta con ese archivo, `makepkg -si`.
 
 **Desde el código:**
 
@@ -73,6 +88,10 @@ gh attestation verify michadroid-*-x86_64.tar.gz --repo Mbejutactico/michadroid-
 - **Android no enciende:** MichaDroid muestra el error de Waydroid arriba de la ventana. Mira también *Mantenimiento → Ver el registro*.
 - **Google Play dice «dispositivo no certificado»:** sigue la pestaña *Google Play*; después de registrar el ID espera unos minutos, reinicia Android y, si sigue igual, borra los datos de *Google Play Services* y *Play Store*.
 - **Una app no aparece en la lista:** toca *Actualizar*. Con Android apagado se muestran las apps que Waydroid agregó al menú.
+- **Copiar y pegar no funciona:** después de instalarlo desde *Linux y Android*, apaga y vuelve a encender Android.
+- **Un juego se cierra al abrirlo:** suele ser un juego solo para ARM. Instala la traducción ARM en *Linux y Android* (libndk en AMD, libhoudini en Intel). Si con una no anda, quítala y prueba la otra.
+- **Las carpetas compartidas:** las conecta un servicio del sistema (`michadroid-carpetas`) al encender la PC. Para dejar de compartir, desmárcalas y toca *Aplicar*. `uninstall.sh` también las quita.
+- **Dónde está el respaldo:** en el archivo que elegiste (por defecto `~/android-respaldo-FECHA.tar.zst`). Guarda las apps, sus datos, tus cuentas y la configuración de Waydroid; no guarda las carpetas compartidas, que ya son tuyas.
 
 ### Pruebas
 
@@ -105,6 +124,10 @@ Licencia: MIT. Waydroid es un proyecto aparte (GPLv3); MichaDroid solo ejecuta s
 - **Apps:** search, open (double-click), **install APKs** and uninstall
 - **Android settings:** each app in its own window, pause Android when idle, window size
 - **Google Play:** gets your Android ID in one click and opens Google's registration page
+- **Shared folders between Linux and Android:** Downloads, Pictures, Music, Videos and Documents (or any folder you choose), kept after rebooting
+- **Copy and paste between Linux and Android:** installs `python-pyclip` and `wl-clipboard` with one click
+- **Apps and games for ARM:** installs ARM translation with one click — **libndk** (recommended on AMD) or **libhoudini** (Intel) — through a pinned, file-verified version of [waydroid_script](https://github.com/casualsnek/waydroid_script)
+- **Backup and restore:** saves your apps, their data and your accounts to a file, and brings Android back to it; what you had is kept aside when restoring
 - **Maintenance:** update Android, restart the container, view the Waydroid log and **delete Android to start over** (asks you to type DELETE)
 - **If Android won't start, it tells you why** right away (Waydroid's real error)
 - **In the tray:** turn on/off, open your apps from the menu, open MichaDroid at login
@@ -114,6 +137,8 @@ Licencia: MIT. Waydroid es un proyecto aparte (GPLv3); MichaDroid solo ejecuta s
 Admin tasks (install, download Android, delete) use the **system password dialog** (pkexec). MichaDroid installs nothing with root permissions of its own.
 
 ### Install
+
+**Arch / CachyOS / Manjaro (AUR):** `paru -S michadroid` once it's published on the AUR (each release also ships its `PKGBUILD`: `makepkg -si`).
 
 Download `michadroid-…-x86_64.tar.gz` from [Releases](https://github.com/Mbejutactico/michadroid-linux/releases/latest), or clone the repository, then run `bash install.sh`. Uninstall with `bash uninstall.sh` (Waydroid, Android and your apps are left untouched).
 

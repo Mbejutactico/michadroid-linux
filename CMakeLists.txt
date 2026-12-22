@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(michadroid VERSION 0.1.0 LANGUAGES CXX)
+project(michadroid VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,6 +21,8 @@ add_library(droidcore STATIC
 )
 target_include_directories(droidcore PUBLIC src)
 target_link_libraries(droidcore PUBLIC Qt6::Core)
+# El ayudante de administrador va dentro del programa (también en el paquete de AUR)
+qt_add_resources(droidcore "ayudante" PREFIX "/" BASE data FILES data/michadroid-root.sh)
 
 # Interfaz (también la usan las pruebas de la ventana)
 add_library(droidui STATIC
@@ -51,6 +53,8 @@ if(MICHADROID_TESTS)
   target_link_libraries(test_ui PRIVATE droidui Qt6::Test)
   target_compile_definitions(test_ui PRIVATE MICHADROID_FAKE="${CMAKE_SOURCE_DIR}/tests/fake-waydroid")
   add_test(NAME ui COMMAND test_ui)
+  # El ayudante de administrador, en una carpeta temporal que hace de / (no toca el sistema)
+  add_test(NAME ayudante COMMAND bash ${CMAKE_SOURCE_DIR}/tests/root-helper.sh)
   # TIMEOUT: si alguna ventana de diálogo quedara esperando, la prueba falla en vez de colgarse
   set_tests_properties(ui PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;MICHADROID_LANG=es")
 endif()

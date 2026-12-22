@@ -1,0 +1,49 @@
+# Maintainer: Mbejutactico <https://github.com/Mbejutactico>
+# Plantilla: el flujo de Release de GitHub completa la versión y el SHA-256 y publica el PKGBUILD
+# con cada release. Para AUR: ver docs/RELEASING.md («Publicar en AUR»).
+pkgname=michadroid
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Install, start and manage Android (Waydroid) without a terminal: apps, shared folders, clipboard, ARM apps, backups"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Mbejutactico/michadroid-linux"
+license=('MIT')
+depends=('qt6-base' 'polkit' 'acl')
+makedepends=('cmake' 'ninja')
+optdepends=('waydroid: Android en Linux (MichaDroid también lo instala por ti)'
+            'python-pyclip: copiar y pegar entre Linux y Android'
+            'wl-clipboard: copiar y pegar entre Linux y Android'
+            'python-requests: instalar la traducción ARM'
+            'python-tqdm: instalar la traducción ARM'
+            'zstd: respaldos de Android más chicos y rápidos')
+source=("michadroid-$pkgver.tar.gz::$url/releases/download/v$pkgver/michadroid-$pkgver.tar.gz")
+sha256sums=('@SHA256@')
+
+build() {
+  cmake -S "michadroid-$pkgver" -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+    -DMICHADROID_TESTS=OFF
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  cd "michadroid-$pkgver"
+  install -Dm644 data/michadroid.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/michadroid.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -dm755 "$pkgdir/usr/share/applications"
+  cat > "$pkgdir/usr/share/applications/michadroid.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=MichaDroid
+GenericName=Android en Linux
+GenericName[en]=Android on Linux
+Comment=Instalar, encender y manejar Android (Waydroid) sin terminal
+Comment[en]=Install, start and manage Android (Waydroid) without a terminal
+Exec=michadroid
+Icon=michadroid
+Terminal=false
+Categories=System;Utility;
+Keywords=android;waydroid;apk;apps;google play;emulador;emulator;móvil;mobile;
+StartupWMClass=michadroid
+DESKTOP
+}
