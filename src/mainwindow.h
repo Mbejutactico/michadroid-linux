@@ -36,8 +36,13 @@ public:
     QTabWidget *tabs() const { return m_tabs; }
     QString messageText() const;
     QString stateText() const;
+    bool polling() const { return m_polling; }   // esperando la respuesta de "waydroid status"
     void refreshAll();                  // vuelve a revisar el sistema, el estado y las apps
-    void pollStatus();
+    void pollStatus();                  // pregunta "waydroid status" ya
+    // Lo que hace el reloj cada 3 s (10 s con la ventana oculta): pregunta solo si algo cambió en los procesos
+    // de Waydroid o en la pausa del contenedor, si Android está cambiando de estado, o cada 30 s por las dudas.
+    // Devuelve si preguntó.
+    bool pollStatusIfChanged();
     void loadAndroidProps();          // lee los ajustes de Android (waydroid prop get) si está encendido
     void reloadApps();
     void installApk(const QString &path);
@@ -107,6 +112,9 @@ private:
     QElapsedTimer m_logoTimer;
     qint64 m_sessionPid = 0;            // "waydroid session start" lanzado por MichaDroid
     QElapsedTimer m_clock;
+    WaydroidProbe m_probe;              // cómo estaban los procesos al preguntar "waydroid status" la última vez
+    QElapsedTimer m_lastStatus;
+    int m_statusEvery = 30000;          // MICHADROID_STATUS_EVERY (ms), para las pruebas
 
     QLabel *m_dot = nullptr, *m_state = nullptr, *m_message = nullptr, *m_info = nullptr, *m_appsNote = nullptr;
     QLabel *m_androidId = nullptr, *m_propsNote = nullptr;

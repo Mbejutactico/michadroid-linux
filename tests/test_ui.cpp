@@ -43,6 +43,15 @@ static void escribir(const QString &path, const QByteArray &data)
     f.write(data);
 }
 
+// Una línea de comando como en /proc/PID/cmdline: cada argumento termina en \0
+static QByteArray cmd(std::initializer_list<const char *> args)
+{
+    QByteArray out;
+    for (const char *a : args)
+        out.append(a).append('\0');
+    return out;
+}
+
 class TestUi : public QObject {
     Q_OBJECT
     QTemporaryDir root, state, home;
@@ -57,6 +66,7 @@ private Q_SLOTS:
         qputenv("MICHADROID_FAKE_STATE", state.path().toUtf8());
         qputenv("MICHADROID_NO_PKEXEC", "1");
         qputenv("MICHADROID_CONTAINER", "active enabled");
+        qputenv("MICHADROID_STATUS_EVERY", "4000");        // pregunta igual cada 4 s (en vez de 30)
         qputenv("XDG_SESSION_TYPE", "wayland");
         qputenv("XDG_CONFIG_HOME", (home.path() + QStringLiteral("/config")).toUtf8());
         qputenv("XDG_DATA_HOME", (home.path() + QStringLiteral("/data")).toUtf8());
@@ -124,6 +134,134 @@ private Q_SLOTS:
         st.close();
         QTRY_VERIFY_WITH_TIMEOUT((win->pollStatus(), win->stateText() == QStringLiteral("Android encendido")), 5000);
         QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 5000);
+    }
+
+    void soloPreguntaSiAlgoCambia()
+    {
+        // Procesos de Waydroid de mentira en el /proc falso: el servicio del contenedor, la sesión y lxc-start
+        // con Android adentro, en un cgroup que se puede poner en pausa
+        const QString proc = root.path() + QStringLiteral("/proc");
+        const QString events = root.path() + QStringLiteral("/sys/fs/cgroup/lxc.payload.waydroid/cgroup.events");
+        const auto proceso = [&](int pid, const QByteArray &cmdline) {
+            escribir(proc + QStringLiteral("/%1/cmdline").arg(pid), cmdline);
+            escribir(proc + QStringLiteral("/%1/stat").arg(pid), QByteArray::number(pid) + " (x) S 1 1 1 0");
+        };
+        const auto sesion = [&](bool on) {
+            if (on) {
+                proceso(300, cmd({"python3", "/usr/bin/waydroid", "session", "start"}));
+                proceso(310, cmd({"lxc-start", "-n", "waydroid", "-F"}));
+                escribir(proc + QStringLiteral("/310/task/310/children"), "400 ");
+                escribir(proc + QStringLiteral("/400/cgroup"), "0::/lxc.payload.waydroid\n");
+                escribir(proc + QStringLiteral("/400/cmdline"), cmd({"/init"}));
+                escribir(events, "populated 1\nfrozen 0\n");
+            } else {
+                for (const char *pid : {"300", "310", "400"})
+                    QDir(proc + QLatin1Char('/') + QLatin1String(pid)).removeRecursively();
+            }
+        };
+        const auto estado = [&](const char *path, const QByteArray &data) {
+            escribir(state.path() + QLatin1Char('/') + QLatin1String(path), data);
+        };
+        const auto preguntas = [&] {
+            QFile calls(state.path() + QStringLiteral("/calls"));
+            return calls.open(QIODevice::ReadOnly) ? int(calls.readAll().split('\n').count("status")) : -1;
+        };
+        const auto esperar = [&] { QTRY_VERIFY_WITH_TIMEOUT(!win->polling(), 10000); };
+        // Recién preguntado y sin cambios, no vuelve a preguntar (se pregunta antes para que la prueba no
+        // dependa de cuánto tardó la PC en llegar hasta aquí)
+        const auto firme = [&] {
+            esperar();
+            win->pollStatus();
+            esperar();
+            return !win->pollStatusIfChanged();
+        };
+        proceso(200, cmd({"python3", "/usr/bin/waydroid", "-w", "container", "start"}));
+        sesion(true);
+        esperar();                       // si ya estaba preguntando, pollStatus() no hace nada
+        win->pollStatus();
+        esperar();
+        QCOMPARE(win->stateText(), QStringLiteral("Android encendido"));
+
+        // Nada cambió: no se ejecuta waydroid
+        int n = preguntas();
+        for (int i = 0; i < 5; ++i)
+            QVERIFY(!win->pollStatusIfChanged());
+        QCOMPARE(preguntas(), n);
+
+        // En pausa: se nota en la siguiente vuelta, y en pausa también queda firme
+        estado("container", "FROZEN\n");
+        escribir(events, "populated 1\nfrozen 1\n");
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        QCOMPARE(win->stateText(), QStringLiteral("Android en pausa (se reanuda al abrir una app)"));
+        QVERIFY(!win->pollStatusIfChanged());
+
+        // Lo que se ve no coincide con lo que dice Waydroid: pregunta en cada vuelta, como antes
+        escribir(events, "populated 1\nfrozen 0\n");
+        for (int i = 0; i < 3; ++i) {
+            QVERIFY(win->pollStatusIfChanged());
+            esperar();
+        }
+        // …hasta que coincide
+        QFile::remove(state.path() + QStringLiteral("/container"));
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        QCOMPARE(win->stateText(), QStringLiteral("Android encendido"));
+        QVERIFY(!win->pollStatusIfChanged());
+
+        // Sin poder ver la pausa (sin cgroup): pregunta en cada vuelta, como antes
+        QFile::remove(events);
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        escribir(events, "populated 1\nfrozen 0\n");
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        QVERIFY(!win->pollStatusIfChanged());
+
+        // Apagado por fuera: el proceso de la sesión desaparece
+        estado("session", "STOPPED\n");
+        sesion(false);
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        QCOMPARE(win->stateText(), QStringLiteral("Android apagado"));
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 0, 5000);
+        QVERIFY(firme());
+
+        // Encendido por fuera
+        estado("session", "RUNNING\n");
+        sesion(true);
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        QCOMPARE(win->stateText(), QStringLiteral("Android encendido"));
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 5000);
+        QVERIFY(firme());
+
+        // Waydroid contesta STOPPED cuando no logra hablar con su servicio, aunque Android siga encendido:
+        // como los procesos siguen ahí, se vuelve a preguntar en la siguiente vuelta y se corrige solo
+        estado("session", "STOPPED\n");
+        win->pollStatus();
+        esperar();
+        QCOMPARE(win->stateText(), QStringLiteral("Android apagado"));
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        estado("session", "RUNNING\n");
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        QCOMPARE(win->stateText(), QStringLiteral("Android encendido"));
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 5000);
+        QVERIFY(firme());
+
+        // Y cada tanto pregunta igual, por las dudas (aquí cada 4 s)
+        n = preguntas();
+        QTest::qWait(4200);
+        esperar();
+        QVERIFY(win->pollStatusIfChanged() || preguntas() > n);   // o la hizo el reloj mientras esperaba
+        esperar();
+
+        sesion(false);
+        QDir(proc + QStringLiteral("/200")).removeRecursively();
     }
 
     void instalarYDesinstalar()

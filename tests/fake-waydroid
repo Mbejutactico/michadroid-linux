@@ -16,7 +16,8 @@ case "${1:-}" in
   -V|--version) echo "1.6.3" ;;
   status)
     if running; then
-      printf 'Session:\tRUNNING\nContainer:\tRUNNING\nVendor type:\tMAINLINE\nIP address:\t192.168.240.112\nSession user:\ttester(1000)\nWayland display:\twayland-0\n'
+      # $S/container: RUNNING (si no existe), FROZEN…
+      printf 'Session:\tRUNNING\nContainer:\t%s\nVendor type:\tMAINLINE\nIP address:\t192.168.240.112\nSession user:\ttester(1000)\nWayland display:\twayland-0\n' "$(cat "$S/container" 2>/dev/null || echo RUNNING)"
     else
       printf 'Session:\tSTOPPED\nVendor type:\tMAINLINE\n'
     fi ;;

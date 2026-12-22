@@ -156,8 +156,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), m_wd(new Waydroid
     refreshAll();
 
     auto *timer = new QTimer(this);
+    if (const int every = qEnvironmentVariableIntValue("MICHADROID_STATUS_EVERY"); every > 0)
+        m_statusEvery = every;
     connect(timer, &QTimer::timeout, this, [this, timer] {
-        pollStatus();
+        pollStatusIfChanged();
         if (m_clock.elapsed() % 10000 < 3500)
             checkContainerService();
         timer->setInterval(isVisible() ? 3000 : 10000);
@@ -1087,11 +1089,39 @@ void MainWindow::applyStatus(const WaydroidStatus &st)
     }
 }
 
+bool MainWindow::pollStatusIfChanged()
+{
+    if (!m_sys.installed || m_polling)
+        return false;
+    const WaydroidProbe now = Waydroid::probe(Checks::root());
+    // Solo se deja de preguntar con un estado firme: se sabe, nadie lo está cambiando desde aquí y lo que se
+    // ve en los procesos coincide con lo que dijo Waydroid. Si no coincide (o no se puede leer), se pregunta
+    // en cada vuelta, como antes.
+    bool steady = m_status.known && m_pending.isEmpty() && now.ok;
+    if (steady && m_status.running) {
+        // Encendido: en pausa o no, igual que en los cgroups; y ya con IP (tarda unos segundos en aparecer)
+        const bool frozen = m_status.container == QLatin1String("FROZEN");
+        steady = now.frozen >= 0 && (now.frozen == 1) == frozen
+            && (frozen || (m_status.container == QLatin1String("RUNNING") && !m_status.ip.isEmpty()));
+    } else if (steady) {
+        // Apagado: sin sesión ni contenedor vivos. "waydroid status" también contesta STOPPED cuando no logra
+        // hablar con su servicio (ocupado encendiendo Android, por ejemplo): eso no es estar apagado.
+        steady = !now.active;
+    }
+    if (steady && now == m_probe && m_lastStatus.isValid() && m_lastStatus.elapsed() < m_statusEvery)
+        return false;
+    pollStatus();
+    return true;
+}
+
 void MainWindow::pollStatus()
 {
     if (!m_sys.installed || m_polling)
         return;
     m_polling = true;
+    // Antes de preguntar: si algo cambia mientras tanto, la próxima vuelta lo nota
+    m_probe = Waydroid::probe(Checks::root());
+    m_lastStatus.start();
     m_wd->run({QStringLiteral("status")}, [this](int, const QString &out) {
         m_polling = false;
         const WaydroidStatus st = WaydroidParse::status(out);

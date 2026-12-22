@@ -6,7 +6,19 @@
 #include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QtTest>
+#include <csignal>
+#include <functional>
+
+// Una línea de comando como en /proc/PID/cmdline: cada argumento termina en \0
+static QByteArray cmd(std::initializer_list<const char *> args)
+{
+    QByteArray out;
+    for (const char *a : args)
+        out.append(a).append('\0');
+    return out;
+}
 
 class TestCore : public QObject {
     Q_OBJECT
@@ -40,6 +52,107 @@ private Q_SLOTS:
         QCOMPARE(s.container, QStringLiteral("FROZEN"));
         QVERIFY(s.ip.isEmpty());
         QVERIFY(!WaydroidParse::status(QStringLiteral("Traceback (most recent call last):\n")).known);
+    }
+
+    void procesosDeWaydroid()
+    {
+        // Un /proc y un /sys de mentira
+        const QString r = QStringLiteral("/probe");
+        const auto proceso = [&](int pid, const QByteArray &cmdline, qint64 parent, const QByteArray &comm = "x") {
+            write(r + QStringLiteral("/proc/%1/cmdline").arg(pid), cmdline);
+            write(r + QStringLiteral("/proc/%1/stat").arg(pid), QByteArray::number(pid) + " (" + comm + ") S " + QByteArray::number(parent) + " 1 1 0");
+        };
+        proceso(1, cmd({"/sbin/init"}), 0, "systemd");
+        proceso(200, cmd({"/usr/bin/python3", "/usr/bin/waydroid", "-w", "container", "start"}), 1);
+        proceso(300, cmd({"python3", "/usr/bin/waydroid", "session", "start"}), 1, "waydroid) x (y");
+        proceso(310, cmd({"lxc-start", "-P", "/var/lib/waydroid/lxc", "-F", "-n", "waydroid", "--", "/init"}), 200);
+        write(r + QStringLiteral("/proc/310/task/310/children"), "400 401 ");
+        proceso(400, cmd({"/init", "second_stage"}), 310);
+        write(r + QStringLiteral("/proc/400/cgroup"), "0::/lxc.payload.waydroid\n");
+        write(r + QStringLiteral("/sys/fs/cgroup/lxc.payload.waydroid/cgroup.events"), "populated 1\nfrozen 0\n");
+        proceso(500, cmd({"/usr/bin/python3", "-u", "/usr/bin/waydroid", "status"}), 4242);   // lo ejecutó MichaDroid
+        proceso(510, cmd({"waydroid", "app", "list"}), 4242);
+        proceso(600, QByteArray(), 2);                                        // hilo del kernel
+        proceso(700, cmd({"bash", "-c", "echo hola"}), 1);
+        proceso(800, cmd({"lxc-start", "-n", "otro"}), 1);          // otro contenedor
+        proceso(810, cmd({"lxc-start", "-n", "otro", "/opt/waydroid-de-otro"}), 1);   // se llama parecido: cuenta, pero no es el contenedor
+        write(r + QStringLiteral("/proc/filesystems"), "nodev\tbinder\n");
+        write(r + QStringLiteral("/proc/self/cmdline"), cmd({"waydroid"}));   // no es un número
+        const QString root = tmp.path() + r;
+
+        WaydroidProbe p = Waydroid::probe(root, 4242);
+        QVERIFY(p.ok);
+        QCOMPARE(p.pids, (QList<qint64>{200, 300, 310, 810}));
+        QCOMPARE(p.frozen, 0);
+        QVERIFY(p.active);
+        QVERIFY(p == Waydroid::probe(root, 4242));                            // nada cambió
+
+        write(r + QStringLiteral("/sys/fs/cgroup/lxc.payload.waydroid/cgroup.events"), "populated 1\nfrozen 1\n");
+        p = Waydroid::probe(root, 4242);
+        QCOMPARE(p.frozen, 1);
+        QCOMPARE(p.pids, (QList<qint64>{200, 300, 310, 810}));
+
+        // cgroup v1 (o híbrido): freezer.state
+        write(r + QStringLiteral("/proc/400/cgroup"), "12:freezer:/lxc/waydroid\n3:cpu,cpuacct:/lxc/waydroid\n0::/\n");
+        write(r + QStringLiteral("/sys/fs/cgroup/freezer/lxc/waydroid/freezer.state"), "FROZEN\n");
+        QCOMPARE(Waydroid::probe(root, 4242).frozen, 1);
+        write(r + QStringLiteral("/sys/fs/cgroup/freezer/lxc/waydroid/freezer.state"), "THAWED\n");
+        QCOMPARE(Waydroid::probe(root, 4242).frozen, 0);
+        write(r + QStringLiteral("/sys/fs/cgroup/freezer/lxc/waydroid/freezer.state"), "FREEZING\n");
+        QCOMPARE(Waydroid::probe(root, 4242).frozen, -1);
+        // Sin poder ver los hijos de lxc-start: no se sabe
+        QFile::remove(root + QStringLiteral("/proc/310/task/310/children"));
+        QCOMPARE(Waydroid::probe(root, 4242).frozen, -1);
+
+        // Se apaga la sesión: cambia la lista
+        QDir(root + QStringLiteral("/proc/300")).removeRecursively();
+        QCOMPARE(Waydroid::probe(root, 4242).pids, (QList<qint64>{200, 310, 810}));
+        QDir(root + QStringLiteral("/proc/310")).removeRecursively();
+        p = Waydroid::probe(root, 4242);
+        QCOMPARE(p.pids, (QList<qint64>{200, 810}));
+        QCOMPARE(p.frozen, -1);
+        // Visto por otro proceso, lo que ejecutó MichaDroid sí cuenta
+        QCOMPARE(Waydroid::probe(root, 999).pids, (QList<qint64>{200, 500, 510, 810}));
+        QVERIFY(!Waydroid::probe(tmp.path() + QStringLiteral("/no-existe")).ok);
+        // Solo queda el servicio (con y sin -w): Android está apagado
+        for (const char *pid : {"810", "500", "510"})
+            QDir(root + QStringLiteral("/proc/") + QLatin1String(pid)).removeRecursively();
+        proceso(210, cmd({"/usr/bin/python3", "/usr/bin/waydroid", "container", "start"}), 1);
+        p = Waydroid::probe(root, 4242);
+        QCOMPARE(p.pids, (QList<qint64>{200, 210}));
+        QVERIFY(!p.active);
+        proceso(300, cmd({"python3", "/usr/bin/waydroid", "show-full-ui"}), 1);   // también enciende Android
+        QVERIFY(Waydroid::probe(root, 4242).active);
+    }
+
+    void procesosDeVerdad()
+    {
+        // El /proc de verdad: procesos que se llaman "waydroid-prueba"
+        const auto esperar = [](const std::function<bool()> &listo) {
+            for (int i = 0; i < 250; ++i) {                  // hasta 5 s
+                if (listo())
+                    return true;
+                QThread::msleep(20);
+            }
+            return false;
+        };
+        QVERIFY(Waydroid::probe().ok);
+        QProcess hijo;
+        hijo.start(QStringLiteral("bash"), {QStringLiteral("-c"), QStringLiteral("exec -a waydroid-prueba sleep 30")});
+        QVERIFY(hijo.waitForStarted());
+        const qint64 h = hijo.processId();
+        QVERIFY(esperar([h] { return Waydroid::probe(QString(), 999999).pids.contains(h); }));   // visto por otro
+        QVERIFY(!Waydroid::probe().pids.contains(h));                       // lo ejecutó este proceso: no cuenta
+        qint64 suelto = 0;                                                  // uno que no es hijo nuestro
+        QVERIFY(QProcess::startDetached(QStringLiteral("bash"), {QStringLiteral("-c"), QStringLiteral("exec -a waydroid-prueba sleep 30")},
+                                        QString(), &suelto));
+        QVERIFY(suelto > 0);
+        const bool visto = esperar([suelto] { return Waydroid::probe().pids.contains(suelto); });
+        ::kill(pid_t(suelto), SIGTERM);
+        hijo.kill();
+        hijo.waitForFinished();
+        QVERIFY(visto);
+        QVERIFY(esperar([suelto] { return !Waydroid::probe().pids.contains(suelto); }));
     }
 
     void listaDeApps()
