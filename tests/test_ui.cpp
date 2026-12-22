@@ -18,6 +18,8 @@
 #include <QCheckBox>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScopeGuard>
+#include <QSpinBox>
 #include <QtTest>
 #include "checks.h"
 
@@ -43,10 +45,29 @@ static void escribir(const QString &path, const QByteArray &data)
     f.write(data);
 }
 
+// Una línea de comando como en /proc/PID/cmdline: cada argumento termina en \0
+static QByteArray cmd(std::initializer_list<const char *> args)
+{
+    QByteArray out;
+    for (const char *a : args)
+        out.append(a).append('\0');
+    return out;
+}
+
 class TestUi : public QObject {
     Q_OBJECT
     QTemporaryDir root, state, home;
     MainWindow *win = nullptr;
+    // Espera a que MichaDroid termine de preguntar. Hace falta antes de "pausar" a Android en una prueba: leer los
+    // ajustes o las apps lo despierta un instante, igual que con el Waydroid de verdad
+    void quieto()
+    {
+        for (int seguidas = 0, i = 0; seguidas < 3 && i < 1000; ++i) {
+            seguidas = win->busy() ? 0 : seguidas + 1;
+            QTest::qWait(20);
+        }
+        QVERIFY(!win->busy());
+    }
 private Q_SLOTS:
     void initTestCase()
     {
@@ -57,6 +78,10 @@ private Q_SLOTS:
         qputenv("MICHADROID_FAKE_STATE", state.path().toUtf8());
         qputenv("MICHADROID_NO_PKEXEC", "1");
         qputenv("MICHADROID_CONTAINER", "active enabled");
+        qputenv("MICHADROID_WAKE", "echo RUNNING > \"$MICHADROID_FAKE_STATE/container\"; e=\"$MICHADROID_ROOT/sys/fs/cgroup/lxc.payload.waydroid/cgroup.events\"; "
+                                   "if [ -f \"$e\" ]; then echo 'frozen 0' > \"$e\"; fi");
+        qputenv("MICHADROID_INSTALL_WAIT", "5000");
+        qputenv("MICHADROID_STATUS_EVERY", "4000");        // pregunta igual cada 4 s (en vez de 30)
         qputenv("XDG_SESSION_TYPE", "wayland");
         qputenv("XDG_CONFIG_HOME", (home.path() + QStringLiteral("/config")).toUtf8());
         qputenv("XDG_DATA_HOME", (home.path() + QStringLiteral("/data")).toUtf8());
@@ -109,6 +134,63 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT(win->settingSwitch(QStringLiteral("multi_windows"))->isChecked(), 5000);
     }
 
+    void ajustesDeAndroid()
+    {
+        const QString props = state.path() + QStringLiteral("/props");
+        Switch *pausa = win->settingSwitch(QStringLiteral("suspend"));
+        Switch *ventanas = win->settingSwitch(QStringLiteral("multi_windows"));
+        QSpinBox *ancho = nullptr;
+        for (QSpinBox *b : win->findChildren<QSpinBox *>())
+            if (b->accessibleName().startsWith(QStringLiteral("Ancho")))
+                ancho = b;
+        QVERIFY(ancho);
+        // Android no dice nada de la pausa: Waydroid la tiene activada por defecto, y así se tiene que ver
+        QVERIFY(!Checks::detect().properties.contains(QStringLiteral("persist.waydroid.suspend")));
+        QTRY_COMPARE_WITH_TIMEOUT(ancho->value(), 1280, 5000);
+        QVERIFY(pausa->isChecked());
+
+        // Volver a revisar todo con Android encendido (pasa al terminar una instalación, por ejemplo) no cambia
+        // lo que muestran los ajustes: los de waydroid.cfg son solo los de la primera vez
+        win->refreshAll();
+        QTest::qWait(1500);
+        QVERIFY(ventanas->isChecked());
+        QVERIFY(pausa->isChecked());
+        QCOMPARE(ancho->value(), 1280);
+
+        // Con Android en pausa también se leen todos (cada lectura lo despierta y lo vuelve a pausar)
+        quieto();
+        ancho->setValue(0);
+        escribir(state.path() + QStringLiteral("/container"), "FROZEN\n");
+        win->loadAndroidProps();
+        QTRY_COMPARE_WITH_TIMEOUT(ancho->value(), 1280, 5000);
+        QTest::qWait(600);
+        QFile::remove(state.path() + QStringLiteral("/container"));
+
+        // Desactivada dentro de Android: se ve desactivada
+        escribir(props, "persist.waydroid.multi_windows=true\npersist.waydroid.width=1280\npersist.waydroid.suspend=false\n");
+        win->loadAndroidProps();
+        QTRY_VERIFY_WITH_TIMEOUT(!pausa->isChecked(), 5000);
+        escribir(props, "persist.waydroid.multi_windows=true\npersist.waydroid.width=1280\n");
+        win->loadAndroidProps();
+        QTRY_VERIFY_WITH_TIMEOUT(pausa->isChecked(), 5000);
+
+        // Cambiar solo el ancho y guardar no desactiva la pausa
+        ancho->setValue(1000);
+        for (QPushButton *b : win->findChildren<QPushButton *>())
+            if (b->text() == QStringLiteral("Guardar y reiniciar Android"))
+                b->click();
+        const auto guardado = [&] {
+            QFile f(props);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(guardado().contains("persist.waydroid.width=1000"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(guardado().contains("persist.waydroid.suspend="), 5000);
+        QVERIFY2(guardado().contains("persist.waydroid.suspend=true"), guardado().constData());
+        QTRY_VERIFY_WITH_TIMEOUT(win->stateText().contains(QStringLiteral("Encendiendo")), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT((win->pollStatus(), win->stateText() == QStringLiteral("Android encendido")), 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 10000);
+    }
+
     void encendidoPorFuera()
     {
         // Android apagado desde otra terminal: MichaDroid se entera y avisa en la lista de apps
@@ -126,6 +208,145 @@ private Q_SLOTS:
         QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 5000);
     }
 
+    void soloPreguntaSiAlgoCambia()
+    {
+        // Sin el reloj de la ventana: si preguntara justo antes, la prueba creería que no hacía falta preguntar
+        auto *reloj = win->findChild<QTimer *>(QStringLiteral("reloj"));
+        QVERIFY(reloj && reloj->isActive());
+        reloj->stop();
+
+        // Procesos de Waydroid de mentira en el /proc falso: el servicio del contenedor, la sesión y lxc-start
+        // con Android adentro, en un cgroup que se puede poner en pausa
+        const QString proc = root.path() + QStringLiteral("/proc");
+        const QString events = root.path() + QStringLiteral("/sys/fs/cgroup/lxc.payload.waydroid/cgroup.events");
+        const auto proceso = [&](int pid, const QByteArray &cmdline) {
+            escribir(proc + QStringLiteral("/%1/cmdline").arg(pid), cmdline);
+            escribir(proc + QStringLiteral("/%1/stat").arg(pid), QByteArray::number(pid) + " (x) S 1 1 1 0");
+        };
+        const auto sesion = [&](bool on) {
+            if (on) {
+                proceso(300, cmd({"python3", "/usr/bin/waydroid", "session", "start"}));
+                proceso(310, cmd({"lxc-start", "-n", "waydroid", "-F"}));
+                escribir(proc + QStringLiteral("/310/task/310/children"), "400 ");
+                escribir(proc + QStringLiteral("/400/cgroup"), "0::/lxc.payload.waydroid\n");
+                escribir(proc + QStringLiteral("/400/cmdline"), cmd({"/init"}));
+                escribir(events, "populated 1\nfrozen 0\n");
+            } else {
+                for (const char *pid : {"300", "310", "400"})
+                    QDir(proc + QLatin1Char('/') + QLatin1String(pid)).removeRecursively();
+            }
+        };
+        const auto estado = [&](const char *path, const QByteArray &data) {
+            escribir(state.path() + QLatin1Char('/') + QLatin1String(path), data);
+        };
+        const auto preguntas = [&] {
+            QFile calls(state.path() + QStringLiteral("/calls"));
+            return calls.open(QIODevice::ReadOnly) ? int(calls.readAll().split('\n').count("status")) : -1;
+        };
+        const auto esperar = [&] { quieto(); };
+        // Pase lo que pase, las pruebas que siguen encuentran a Android encendido y sin procesos de mentira
+        const auto alSalir = qScopeGuard([&] {
+            sesion(false);
+            QDir(proc + QStringLiteral("/200")).removeRecursively();
+            QFile::remove(state.path() + QStringLiteral("/container"));
+            estado("session", "RUNNING\n");
+            reloj->start();
+        });
+        // Recién preguntado y sin cambios, no vuelve a preguntar (se pregunta antes para que la prueba no
+        // dependa de cuánto tardó la PC en llegar hasta aquí)
+        const auto firme = [&] {
+            esperar();
+            win->pollStatus();
+            esperar();
+            return !win->pollStatusIfChanged();
+        };
+        proceso(200, cmd({"python3", "/usr/bin/waydroid", "-w", "container", "start"}));
+        sesion(true);
+        esperar();                       // si ya estaba preguntando, pollStatus() no hace nada
+        win->pollStatus();
+        esperar();
+        QCOMPARE(win->stateText(), QStringLiteral("Android encendido"));
+
+        // Nada cambió: no se ejecuta waydroid
+        int n = preguntas();
+        for (int i = 0; i < 5; ++i)
+            QVERIFY(!win->pollStatusIfChanged());
+        QCOMPARE(preguntas(), n);
+
+        // En pausa: se nota en la siguiente vuelta, y en pausa también queda firme
+        estado("container", "FROZEN\n");
+        escribir(events, "populated 1\nfrozen 1\n");
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        QCOMPARE(win->stateText(), QStringLiteral("Android en pausa (se reanuda al abrir una app)"));
+        QVERIFY(!win->pollStatusIfChanged());
+
+        // Lo que se ve no coincide con lo que dice Waydroid: pregunta en cada vuelta, como antes
+        escribir(events, "populated 1\nfrozen 0\n");
+        for (int i = 0; i < 3; ++i) {
+            QVERIFY(win->pollStatusIfChanged());
+            esperar();
+        }
+        // …hasta que coincide
+        QFile::remove(state.path() + QStringLiteral("/container"));
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        QCOMPARE(win->stateText(), QStringLiteral("Android encendido"));
+        QVERIFY(!win->pollStatusIfChanged());
+
+        // Sin poder ver la pausa (sin cgroup): pregunta en cada vuelta, como antes
+        QFile::remove(events);
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        escribir(events, "populated 1\nfrozen 0\n");
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        QVERIFY(!win->pollStatusIfChanged());
+
+        // Apagado por fuera: el proceso de la sesión desaparece
+        estado("session", "STOPPED\n");
+        sesion(false);
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        QCOMPARE(win->stateText(), QStringLiteral("Android apagado"));
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 0, 5000);
+        QVERIFY(firme());
+
+        // Encendido por fuera
+        estado("session", "RUNNING\n");
+        sesion(true);
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        QCOMPARE(win->stateText(), QStringLiteral("Android encendido"));
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 5000);
+        QVERIFY(firme());
+
+        // Waydroid contesta STOPPED cuando no logra hablar con su servicio, aunque Android siga encendido:
+        // como los procesos siguen ahí, se vuelve a preguntar en la siguiente vuelta y se corrige solo
+        estado("session", "STOPPED\n");
+        win->pollStatus();
+        esperar();
+        QCOMPARE(win->stateText(), QStringLiteral("Android apagado"));
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        estado("session", "RUNNING\n");
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        QCOMPARE(win->stateText(), QStringLiteral("Android encendido"));
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 5000);
+        QVERIFY(firme());
+
+        // Y cada tanto pregunta igual, por las dudas (aquí cada 4 s)
+        n = preguntas();
+        QTest::qWait(4200);
+        QCOMPARE(preguntas(), n);
+        QVERIFY(win->pollStatusIfChanged());
+        esperar();
+        QCOMPARE(preguntas(), n + 1);
+    }
+
     void instalarYDesinstalar()
     {
         QTemporaryDir d;
@@ -141,6 +362,113 @@ private Q_SLOTS:
         QFile calls(state.path() + QStringLiteral("/calls"));
         QVERIFY(calls.open(QIODevice::ReadOnly));
         QVERIFY(!calls.readAll().contains("rm -rf"));
+    }
+
+    void instalarDeVerdad()
+    {
+        // "waydroid app install" vuelve antes de que Android termine: MichaDroid tiene que esperar a que termine
+        QTemporaryDir d;
+        const auto apk = [&](const char *name) {
+            const QString p = d.path() + QLatin1Char('/') + QLatin1String(name);
+            escribir(p, "x");
+            return p;
+        };
+        const auto leer = [&](const char *name) {
+            QFile f(state.path() + QLatin1Char('/') + QLatin1String(name));
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        const auto espera = [&](const QString &text) { return QTest::qWaitFor([&] { return win->messageText().contains(text); }, 15000); };
+        const QString container = state.path() + QStringLiteral("/container");
+
+        // 1. Con Android en pausa
+        quieto();
+        escribir(container, "FROZEN\n");
+        win->installApk(apk("tienda.apk"));
+        QVERIFY(win->messageText().contains(QStringLiteral("Instalando tienda.apk")));
+        QVERIFY2(espera(QStringLiteral("Instalado: ")), qPrintable(win->messageText()));
+        QCOMPARE(win->messageText(), QStringLiteral("Instalado: App tienda."));
+        QCOMPARE(win->lastNotice(), QStringLiteral("App lista en Android\nInstalado: App tienda."));   // y en el escritorio
+        QVERIFY(leer("apps").contains("com.ejemplo.tienda"));            // cuando lo dice, ya está
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 3, 5000);
+
+        // 2. Se vuelve a pausar a mitad de la instalación: lo despierta otra vez
+        const QString proc = root.path() + QStringLiteral("/proc");
+        const QString events = root.path() + QStringLiteral("/sys/fs/cgroup/lxc.payload.waydroid/cgroup.events");
+        escribir(proc + QStringLiteral("/310/cmdline"), cmd({"lxc-start", "-n", "waydroid"}));
+        escribir(proc + QStringLiteral("/310/stat"), "310 (x) S 1 1 1 0");
+        escribir(proc + QStringLiteral("/310/task/310/children"), "400 ");
+        escribir(proc + QStringLiteral("/400/cgroup"), "0::/lxc.payload.waydroid\n");
+        escribir(events, "populated 1\nfrozen 0\n");
+        win->installApk(apk("mapa.apk"));
+        QTRY_VERIFY_WITH_TIMEOUT(leer("calls").contains("mapa.apk"), 5000);
+        QTest::qWait(400);
+        escribir(container, "FROZEN\n");
+        escribir(events, "populated 1\nfrozen 1\n");
+        QVERIFY2(espera(QStringLiteral("Instalado: App mapa.")), qPrintable(win->messageText()));
+        QDir(proc + QStringLiteral("/310")).removeRecursively();
+        QDir(proc + QStringLiteral("/400")).removeRecursively();
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 4, 5000);
+
+        // 3. Actualizar una app que ya estaba: también avisa, y no la repite
+        win->installApk(apk("mapa.apk"));
+        QVERIFY(win->messageText().contains(QStringLiteral("Instalando")));
+        QVERIFY2(espera(QStringLiteral("Instalado: App mapa.")), qPrintable(win->messageText()));
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 4, 5000);
+
+        // 4. Dos seguidos: de a uno, y al final dice cómo salió cada uno. Android rechaza el segundo sin avisar
+        const qsizetype desde = leer("calls").size();
+        win->installApk(apk("radio.apk"));
+        win->installApk(apk("soloarm.apk"));
+        QTRY_VERIFY_WITH_TIMEOUT(leer("calls").mid(desde).contains("radio.apk"), 5000);
+        QTest::qWait(600);
+        QVERIFY(!leer("calls").contains("soloarm.apk"));                 // todavía no: espera a que termine el primero
+        QVERIFY2(espera(QStringLiteral("no confirmó que soloarm.apk")), qPrintable(win->messageText()));
+        QVERIFY(win->messageText().contains(QStringLiteral("Instalado: App radio.")));
+        QVERIFY(win->lastNotice().startsWith(QStringLiteral("Hubo un problema al instalar\n")));
+        QVERIFY(win->lastNotice().contains(QStringLiteral("soloarm.apk")));
+
+        for (const char *pkg : {"com.ejemplo.tienda", "com.ejemplo.mapa", "com.ejemplo.radio"}) {
+            win->uninstallApp(QLatin1String(pkg));
+            QTRY_VERIFY_WITH_TIMEOUT(!leer("apps").contains(pkg), 5000);
+        }
+        win->reloadApps();
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 5000);
+    }
+
+    void appsCambiadasPorFuera()
+    {
+        // Google Play, F-Droid, una terminal…: Waydroid cambia el acceso del menú, y la lista se actualiza sola
+        const QString menu = home.path() + QStringLiteral("/data/applications/");
+        const auto lecturas = [&] {
+            QFile f(state.path() + QStringLiteral("/calls"));
+            return f.open(QIODevice::ReadOnly) ? int(f.readAll().split('\n').count("app list")) : -1;
+        };
+        QTest::qWait(1500);                                      // que terminen los cambios de la prueba anterior
+        quieto();
+        QCOMPARE(win->appList()->count(), 2);
+        escribir(state.path() + QStringLiteral("/apps"), "Ajustes|com.android.settings\nNavegador|org.lineageos.jelly\nMapas|org.mapas\n");
+        escribir(menu + QStringLiteral("waydroid.org.mapas.desktop"), "[Desktop Entry]\nType=Application\nName=Mapas\n");
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 3, 6000);
+        // Quitada desde Android
+        escribir(state.path() + QStringLiteral("/apps"), "Ajustes|com.android.settings\nNavegador|org.lineageos.jelly\n");
+        QFile::remove(menu + QStringLiteral("waydroid.org.mapas.desktop"));
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 6000);
+        // El acceso de otro programa no tiene nada que ver
+        QTest::qWait(500);
+        const int n = lecturas();
+        escribir(menu + QStringLiteral("firefox.desktop"), "[Desktop Entry]\nType=Application\nName=Firefox\n");
+        QTest::qWait(2500);
+        QCOMPARE(lecturas(), n);
+        QFile::remove(menu + QStringLiteral("firefox.desktop"));
+        // Si algo cambia mientras se está leyendo la lista, se vuelve a leer: no queda vieja
+        win->reloadApps();
+        escribir(state.path() + QStringLiteral("/apps"), "Ajustes|com.android.settings\nNavegador|org.lineageos.jelly\nRadio|org.radio\n");
+        win->reloadApps();
+        QTRY_COMPARE_WITH_TIMEOUT(lecturas(), n + 2, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 3, 5000);
+        escribir(state.path() + QStringLiteral("/apps"), "Ajustes|com.android.settings\nNavegador|org.lineageos.jelly\n");
+        win->reloadApps();
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 5000);
     }
 
     void apagar()

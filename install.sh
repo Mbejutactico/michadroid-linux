@@ -82,6 +82,10 @@ fi
 BINARY="$PREBUILT"
 if [[ $USE_PREBUILT -eq 0 ]]; then
   info "Compilando MichaDroid..."
+  # Una compilación hecha desde otra carpeta (otra descarga de MichaDroid) no sirve: CMake se niega a usarla
+  if [[ -f "$BUILD_DIR/CMakeCache.txt" ]] && ! grep -qxF "CMAKE_HOME_DIRECTORY:INTERNAL=$REPO_DIR" "$BUILD_DIR/CMakeCache.txt"; then
+    rm -rf "$BUILD_DIR"
+  fi
   tests=OFF
   [[ $RUN_TESTS -eq 1 ]] && tests=ON
   cmake -S "$REPO_DIR" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release -DMICHADROID_TESTS=$tests >/dev/null \

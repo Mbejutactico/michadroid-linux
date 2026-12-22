@@ -10,13 +10,21 @@ mkdir -p "$S"
 [[ -f "$S/apps" ]] || printf 'Ajustes|com.android.settings\nNavegador|org.lineageos.jelly\n' > "$S/apps"
 echo "$*" >> "$S/calls"
 running() { [[ "$(cat "$S/session")" == RUNNING ]]; }
+# Como el de verdad: con Android en pausa, "waydroid app" y "waydroid prop" lo despiertan y al terminar lo vuelven a
+# pausar, aunque haya algo a medio hacer (en pausa, Android no contesta ni termina de instalar)
+pausa() { [[ "$(cat "$S/container" 2>/dev/null)" == FROZEN ]]; }
+antes=0
+despertar() { if pausa; then antes=1; echo RUNNING > "$S/container"; fi; sleep 0.1; while pausa; do sleep 0.1; done; }
+dormir() { if [[ $antes -eq 1 ]]; then echo FROZEN > "$S/container"; fi; }
+menu="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 stopped_error() { echo "[12:00:00] WayDroid session is stopped"; exit 0; }
 
 case "${1:-}" in
   -V|--version) echo "1.6.3" ;;
   status)
     if running; then
-      printf 'Session:\tRUNNING\nContainer:\tRUNNING\nVendor type:\tMAINLINE\nIP address:\t192.168.240.112\nSession user:\ttester(1000)\nWayland display:\twayland-0\n'
+      # $S/container: RUNNING (si no existe), FROZEN…
+      printf 'Session:\tRUNNING\nContainer:\t%s\nVendor type:\tMAINLINE\nIP address:\t192.168.240.112\nSession user:\ttester(1000)\nWayland display:\twayland-0\n' "$(cat "$S/container" 2>/dev/null || echo RUNNING)"
     else
       printf 'Session:\tSTOPPED\nVendor type:\tMAINLINE\n'
     fi ;;
@@ -39,17 +47,28 @@ case "${1:-}" in
               printf 'Name: %s\npackageName: %s\ncategories:\n\tandroid.intent.category.LAUNCHER\n' "$name" "$pkg"
             done < "$S/apps" ;;
       install) running || stopped_error
-               b="$(basename "${3:?}" .apk)"; echo "App $b|com.ejemplo.${b//[^a-z]/}" >> "$S/apps" ;;
+               b="$(basename "${3:?}" .apk)"; p="com.ejemplo.${b//[^a-z]/}"
+               despertar
+               # Vuelve enseguida; Android termina después, si no está en pausa, y no avisa si lo rechaza
+               ( for _ in $(seq 12); do sleep 0.1; while pausa; do sleep 0.1; done; done
+                 [[ "$b" == soloarm* ]] && exit 0
+                 grep -v "|$p\$" "$S/apps" > "$S/apps.i"; echo "App $b|$p" >> "$S/apps.i"; mv "$S/apps.i" "$S/apps"
+                 mkdir -p "$menu"; printf '[Desktop Entry]\nType=Application\nName=App %s\n' "$b" > "$menu/waydroid.$p.desktop"
+               ) >/dev/null 2>&1 &
+               dormir ;;
       remove) running || stopped_error
-              grep -v "|${3:?}\$" "$S/apps" > "$S/apps.new"; mv "$S/apps.new" "$S/apps" ;;
+              grep -v "|${3:?}\$" "$S/apps" > "$S/apps.new"; mv "$S/apps.new" "$S/apps"
+              rm -f "$menu/waydroid.$3.desktop" ;;
       launch) running || stopped_error ;;
     esac ;;
   prop)
     running || stopped_error
+    despertar
     case "${2:-}" in
       get) grep "^${3:?}=" "$S/props" 2>/dev/null | cut -d= -f2- ;;
       set) grep -v "^${3:?}=" "$S/props" > "$S/props.new" 2>/dev/null; echo "$3=${4:-}" >> "$S/props.new"; mv "$S/props.new" "$S/props" ;;
-    esac ;;
+    esac
+    dormir ;;
   init)
     type=VANILLA
     while [[ $# -gt 0 ]]; do [[ "$1" == -s ]] && type="$2"; shift; done

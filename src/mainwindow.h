@@ -36,8 +36,15 @@ public:
     QTabWidget *tabs() const { return m_tabs; }
     QString messageText() const;
     QString stateText() const;
+    QString lastNotice() const { return m_lastNotice; }
+    // Esperando la respuesta de algún "waydroid …": el estado, los ajustes o la lista de apps
+    bool busy() const { return m_polling || m_loadingApps || m_loadingProps; }
     void refreshAll();                  // vuelve a revisar el sistema, el estado y las apps
-    void pollStatus();
+    void pollStatus();                  // pregunta "waydroid status" ya
+    // Lo que hace el reloj cada 3 s (10 s con la ventana oculta): pregunta solo si algo cambió en los procesos
+    // de Waydroid o en la pausa del contenedor, si Android está cambiando de estado, o cada 30 s por las dudas.
+    // Devuelve si preguntó.
+    bool pollStatusIfChanged();
     void loadAndroidProps();          // lee los ajustes de Android (waydroid prop get) si está encendido
     void reloadApps();
     void installApk(const QString &path);
@@ -85,6 +92,13 @@ private:
     void upgradeAndroid();
     void fetchAndroidId();
     void applyProperties();
+    void loadAndroidProp(int index, int round);
+    void installNextApk();
+    void waitForApk(const QMap<QString, qint64> &before, const QElapsedTimer &since);
+    void finishApk(const QString &text, bool error);
+    void menuChanged();
+    void showProperty(const QString &key, const QString &value);
+    void saveProperties(QList<QPair<QString, QString>> pending, const QStringList &errors);
     void setAutostart(bool on);
     void setupTray();
     void rebuildTrayMenu();
@@ -107,6 +121,16 @@ private:
     QElapsedTimer m_logoTimer;
     qint64 m_sessionPid = 0;            // "waydroid session start" lanzado por MichaDroid
     QElapsedTimer m_clock;
+    QStringList m_apkQueue, m_apkResults;   // APK por instalar (el primero, en curso) y cómo salieron los anteriores
+    bool m_apkFailed = false;
+    QMap<QString, qint64> m_menuSeen;       // accesos de Waydroid en el menú la última vez que se miró
+    bool m_reloadApps = false;              // volver a leer las apps apenas termine la lectura en curso
+    QString m_lastNotice;                   // último aviso del escritorio (para las pruebas)
+    bool m_loadingProps = false;
+    int m_propsRound = 0;               // cada lectura de ajustes: una nueva reemplaza a la que estaba en curso
+    WaydroidProbe m_probe;              // cómo estaban los procesos al preguntar "waydroid status" la última vez
+    QElapsedTimer m_lastStatus;
+    int m_statusEvery = 30000;          // MICHADROID_STATUS_EVERY (ms), para las pruebas
 
     QLabel *m_dot = nullptr, *m_state = nullptr, *m_message = nullptr, *m_info = nullptr, *m_appsNote = nullptr;
     QLabel *m_androidId = nullptr, *m_propsNote = nullptr;

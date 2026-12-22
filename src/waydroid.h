@@ -13,6 +13,20 @@ struct WaydroidStatus {
     QString vendor;
 };
 
+// Lo que se ve de Waydroid sin ejecutarlo, leyendo /proc y los cgroups. Sirve para saber si hace falta
+// volver a preguntar "waydroid status", que es Python y cuesta unos 40 ms de CPU cada vez.
+struct WaydroidProbe {
+    bool ok = false;             // se pudo leer /proc
+    QList<qint64> pids;          // procesos de Waydroid y de su contenedor (lxc-start), ordenados
+    bool active = false;         // hay alguno además del servicio "waydroid container start" (sesión, contenedor…)
+    int frozen = -1;             // contenedor en pausa: 1 sí, 0 no, -1 no se sabe (apagado, sin permiso…)
+    bool operator==(const WaydroidProbe &o) const
+    {
+        return ok == o.ok && pids == o.pids && active == o.active && frozen == o.frozen;
+    }
+    bool operator!=(const WaydroidProbe &o) const { return !(*this == o); }
+};
+
 struct AndroidApp {
     QString name;
     QString package;
@@ -44,6 +58,9 @@ public:
     void run(const QStringList &args, Done done, int timeoutMs = 60000);
     // Igual, como administrador (pkexec). MICHADROID_NO_PKEXEC=1 lo ejecuta directo (pruebas).
     void runAsRoot(const QStringList &program, Done done, int timeoutMs = 60000, std::function<void(const QString &)> progress = {});
+    // Saca a Android de la pausa, pidiéndoselo a su servicio por D-Bus (como hace "waydroid app launch", sin
+    // abrir nada). Si no está en pausa no cambia nada. MICHADROID_WAKE: otro comando (pruebas).
+    void wake(Done done);
     // Lanza sin esperar (la sesión de Android, la pantalla completa, una app)
     bool startDetached(const QStringList &args);
     // "waydroid session start" queda vivo mientras Android está encendido: se lanza aparte
@@ -53,6 +70,9 @@ public:
     // Vivo = existe y no es un "zombi" (terminado, pero sin recoger: pasa en contenedores
     // y sesiones cuyo proceso inicial no recoge a los hijos huérfanos)
     static bool processAlive(qint64 pid);
+    // Mira los procesos de Waydroid (root: carpeta que hace de /, para las pruebas). No cuenta los que
+    // ejecutó el proceso self (MichaDroid mismo, por defecto): esos no cambian el estado de Android.
+    static WaydroidProbe probe(const QString &root = QString(), qint64 self = 0);
     static QStringList rootCommand(const QStringList &program);
     // El ayudante de administrador (data/michadroid-root.sh, dentro del programa) copiado a una carpeta
     // privada (solo tu usuario), para ejecutarlo con pkexec. Vacío si no se pudo.

@@ -7,6 +7,9 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
+#include <algorithm>
+#include <dirent.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 namespace WaydroidParse {
@@ -226,6 +229,16 @@ void Waydroid::runAsRoot(const QStringList &program, Done done, int timeoutMs, s
     launch(this, rootCommand(program), std::move(done), timeoutMs, std::move(progress));
 }
 
+void Waydroid::wake(Done done)
+{
+    QString script = qEnvironmentVariable("MICHADROID_WAKE");
+    if (script.isEmpty())
+        script = QStringLiteral("busctl --system --timeout=10 call id.waydro.Container /ContainerManager id.waydro.ContainerManager Unfreeze"
+                                " || dbus-send --system --print-reply --reply-timeout=10000 --dest=id.waydro.Container"
+                                " /ContainerManager id.waydro.ContainerManager.Unfreeze");
+    launch(this, {QStringLiteral("/bin/sh"), QStringLiteral("-c"), script}, std::move(done), 25000, {});
+}
+
 bool Waydroid::startSession(const QString &logFile, qint64 *pid)
 {
     QDir().mkpath(QFileInfo(logFile).path());
@@ -249,6 +262,119 @@ bool Waydroid::processAlive(qint64 pid)
     const QByteArray stat = f.readAll();
     const qsizetype close = stat.lastIndexOf(')');      // el nombre puede tener espacios y paréntesis
     return close < 0 || stat.mid(close + 2, 1) != "Z";
+}
+
+// Archivos chicos de /proc y /sys, sin pasar por QFile (esto corre cada pocos segundos)
+static QByteArray readSmall(const QByteArray &path)
+{
+    QByteArray out;
+    const int fd = ::open(path.constData(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return out;
+    char buf[4096];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        if (n <= 0)
+            break;
+        out.append(buf, n);
+        if (out.size() > 65536)
+            break;
+    }
+    ::close(fd);
+    return out;
+}
+
+static QByteArray baseName(const QByteArray &arg)
+{
+    const qsizetype slash = arg.lastIndexOf('/');
+    return slash < 0 ? arg : arg.mid(slash + 1);
+}
+
+static qint64 parentOf(const QByteArray &proc, const QByteArray &pid)
+{
+    const QByteArray stat = readSmall(proc + '/' + pid + "/stat");
+    const qsizetype close = stat.lastIndexOf(')');      // el nombre puede tener espacios y paréntesis
+    if (close < 0)
+        return -1;
+    const QList<QByteArray> fields = stat.mid(close + 2).split(' ');
+    return fields.size() > 1 ? fields.at(1).toLongLong() : -1;
+}
+
+// ¿El contenedor está en pausa? Se mira el cgroup de su primer proceso (hijo de lxc-start):
+// cgroup v2 → cgroup.events ("frozen 1"); v1 → freezer.state. -1 si no se puede saber.
+static int frozenState(const QByteArray &root, qint64 lxc)
+{
+    const QByteArray proc = root + "/proc/";
+    const QByteArray lp = QByteArray::number(lxc);
+    const QList<QByteArray> kids = readSmall(proc + lp + "/task/" + lp + "/children").simplified().split(' ');
+    for (const QByteArray &kid : kids) {
+        if (kid.isEmpty())
+            continue;
+        for (const QByteArray &line : readSmall(proc + kid + "/cgroup").split('\n')) {
+            const QList<QByteArray> f = line.split(':');
+            if (f.size() < 3)
+                continue;
+            const QByteArray path = f.mid(2).join(':');
+            if (f.at(1).split(',').contains("freezer")) {
+                const QByteArray st = readSmall(root + "/sys/fs/cgroup/freezer" + path + "/freezer.state").trimmed();
+                if (st == "FROZEN")
+                    return 1;
+                if (st == "THAWED")
+                    return 0;
+                return -1;                                  // FREEZING o no se pudo leer
+            }
+            if (f.at(0) == "0" && f.at(1).isEmpty()) {
+                for (const QByteArray &l : readSmall(root + "/sys/fs/cgroup" + path + "/cgroup.events").split('\n'))
+                    if (l.startsWith("frozen "))
+                        return l.mid(7).trimmed() == "1" ? 1 : 0;
+            }
+        }
+        return -1;
+    }
+    return -1;
+}
+
+WaydroidProbe Waydroid::probe(const QString &root, qint64 self)
+{
+    WaydroidProbe p;
+    const QByteArray r = QFile::encodeName(root);
+    const QByteArray proc = r + "/proc";
+    if (self <= 0)
+        self = getpid();
+    DIR *dir = opendir(proc.constData());
+    if (!dir)
+        return p;
+    p.ok = true;
+    qint64 lxc = 0;
+    while (const dirent *e = readdir(dir)) {
+        const QByteArray pid(e->d_name);
+        if (pid.isEmpty() || pid.at(0) == '0'
+            || !std::all_of(pid.cbegin(), pid.cend(), [](char c) { return c >= '0' && c <= '9'; }))
+            continue;
+        const QByteArray cmd = readSmall(proc + '/' + pid + "/cmdline");
+        if (!cmd.contains("waydroid"))
+            continue;                                       // casi todos (o un hilo del kernel, o ya terminó)
+        const QList<QByteArray> args = cmd.split('\0');
+        // El contenedor ("lxc-start … -n waydroid"), o "waydroid …", "python3 /usr/bin/waydroid …",
+        // "/usr/bin/python3 -u /usr/bin/waydroid …"
+        const bool isLxc = baseName(args.at(0)) == "lxc-start" && args.contains("waydroid");
+        bool waydroid = isLxc;
+        for (int i = 0; i < qMin<qsizetype>(4, args.size()) && !waydroid; ++i)
+            waydroid = baseName(args.at(i)).contains("waydroid");
+        if (!waydroid || parentOf(proc, pid) == self)
+            continue;
+        p.pids << pid.toLongLong();
+        // El servicio está siempre, también con Android apagado: "waydroid [-w] container start"
+        if (!(args.contains("container") && args.contains("start")))
+            p.active = true;
+        if (isLxc)
+            lxc = pid.toLongLong();
+    }
+    closedir(dir);
+    std::sort(p.pids.begin(), p.pids.end());
+    if (lxc > 0)
+        p.frozen = frozenState(r, lxc);
+    return p;
 }
 
 QString Waydroid::sessionLog()
