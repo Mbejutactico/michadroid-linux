@@ -229,6 +229,16 @@ void Waydroid::runAsRoot(const QStringList &program, Done done, int timeoutMs, s
     launch(this, rootCommand(program), std::move(done), timeoutMs, std::move(progress));
 }
 
+void Waydroid::wake(Done done)
+{
+    QString script = qEnvironmentVariable("MICHADROID_WAKE");
+    if (script.isEmpty())
+        script = QStringLiteral("busctl --system --timeout=10 call id.waydro.Container /ContainerManager id.waydro.ContainerManager Unfreeze"
+                                " || dbus-send --system --print-reply --reply-timeout=10000 --dest=id.waydro.Container"
+                                " /ContainerManager id.waydro.ContainerManager.Unfreeze");
+    launch(this, {QStringLiteral("/bin/sh"), QStringLiteral("-c"), script}, std::move(done), 25000, {});
+}
+
 bool Waydroid::startSession(const QString &logFile, qint64 *pid)
 {
     QDir().mkpath(QFileInfo(logFile).path());

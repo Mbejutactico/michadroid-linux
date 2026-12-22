@@ -18,6 +18,7 @@
 #include <QCheckBox>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QtTest>
 #include "checks.h"
 
@@ -66,6 +67,9 @@ private Q_SLOTS:
         qputenv("MICHADROID_FAKE_STATE", state.path().toUtf8());
         qputenv("MICHADROID_NO_PKEXEC", "1");
         qputenv("MICHADROID_CONTAINER", "active enabled");
+        qputenv("MICHADROID_WAKE", "echo RUNNING > \"$MICHADROID_FAKE_STATE/container\"; e=\"$MICHADROID_ROOT/sys/fs/cgroup/lxc.payload.waydroid/cgroup.events\"; "
+                                   "if [ -f \"$e\" ]; then echo 'frozen 0' > \"$e\"; fi");
+        qputenv("MICHADROID_INSTALL_WAIT", "5000");
         qputenv("MICHADROID_STATUS_EVERY", "4000");        // pregunta igual cada 4 s (en vez de 30)
         qputenv("XDG_SESSION_TYPE", "wayland");
         qputenv("XDG_CONFIG_HOME", (home.path() + QStringLiteral("/config")).toUtf8());
@@ -117,6 +121,62 @@ private Q_SLOTS:
         QTRY_VERIFY_WITH_TIMEOUT((win->pollStatus(), win->stateText() == QStringLiteral("Android encendido")), 15000);
         QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 10000);
         QTRY_VERIFY_WITH_TIMEOUT(win->settingSwitch(QStringLiteral("multi_windows"))->isChecked(), 5000);
+    }
+
+    void ajustesDeAndroid()
+    {
+        const QString props = state.path() + QStringLiteral("/props");
+        Switch *pausa = win->settingSwitch(QStringLiteral("suspend"));
+        Switch *ventanas = win->settingSwitch(QStringLiteral("multi_windows"));
+        QSpinBox *ancho = nullptr;
+        for (QSpinBox *b : win->findChildren<QSpinBox *>())
+            if (b->accessibleName().startsWith(QStringLiteral("Ancho")))
+                ancho = b;
+        QVERIFY(ancho);
+        // Android no dice nada de la pausa: Waydroid la tiene activada por defecto, y así se tiene que ver
+        QVERIFY(!Checks::detect().properties.contains(QStringLiteral("persist.waydroid.suspend")));
+        QTRY_COMPARE_WITH_TIMEOUT(ancho->value(), 1280, 5000);
+        QVERIFY(pausa->isChecked());
+
+        // Volver a revisar todo con Android encendido (pasa al terminar una instalación, por ejemplo) no cambia
+        // lo que muestran los ajustes: los de waydroid.cfg son solo los de la primera vez
+        win->refreshAll();
+        QTest::qWait(1500);
+        QVERIFY(ventanas->isChecked());
+        QVERIFY(pausa->isChecked());
+        QCOMPARE(ancho->value(), 1280);
+
+        // Con Android en pausa también se leen todos (cada lectura lo despierta y lo vuelve a pausar)
+        ancho->setValue(0);
+        escribir(state.path() + QStringLiteral("/container"), "FROZEN\n");
+        win->loadAndroidProps();
+        QTRY_COMPARE_WITH_TIMEOUT(ancho->value(), 1280, 5000);
+        QTest::qWait(600);
+        QFile::remove(state.path() + QStringLiteral("/container"));
+
+        // Desactivada dentro de Android: se ve desactivada
+        escribir(props, "persist.waydroid.multi_windows=true\npersist.waydroid.width=1280\npersist.waydroid.suspend=false\n");
+        win->loadAndroidProps();
+        QTRY_VERIFY_WITH_TIMEOUT(!pausa->isChecked(), 5000);
+        escribir(props, "persist.waydroid.multi_windows=true\npersist.waydroid.width=1280\n");
+        win->loadAndroidProps();
+        QTRY_VERIFY_WITH_TIMEOUT(pausa->isChecked(), 5000);
+
+        // Cambiar solo el ancho y guardar no desactiva la pausa
+        ancho->setValue(1000);
+        for (QPushButton *b : win->findChildren<QPushButton *>())
+            if (b->text() == QStringLiteral("Guardar y reiniciar Android"))
+                b->click();
+        const auto guardado = [&] {
+            QFile f(props);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(guardado().contains("persist.waydroid.width=1000"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(guardado().contains("persist.waydroid.suspend="), 5000);
+        QVERIFY2(guardado().contains("persist.waydroid.suspend=true"), guardado().constData());
+        QTRY_VERIFY_WITH_TIMEOUT(win->stateText().contains(QStringLiteral("Encendiendo")), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT((win->pollStatus(), win->stateText() == QStringLiteral("Android encendido")), 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 10000);
     }
 
     void encendidoPorFuera()
@@ -279,6 +339,73 @@ private Q_SLOTS:
         QFile calls(state.path() + QStringLiteral("/calls"));
         QVERIFY(calls.open(QIODevice::ReadOnly));
         QVERIFY(!calls.readAll().contains("rm -rf"));
+    }
+
+    void instalarDeVerdad()
+    {
+        // "waydroid app install" vuelve antes de que Android termine: MichaDroid tiene que esperar a que termine
+        QTemporaryDir d;
+        const auto apk = [&](const char *name) {
+            const QString p = d.path() + QLatin1Char('/') + QLatin1String(name);
+            escribir(p, "x");
+            return p;
+        };
+        const auto leer = [&](const char *name) {
+            QFile f(state.path() + QLatin1Char('/') + QLatin1String(name));
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        const auto espera = [&](const QString &text) { return QTest::qWaitFor([&] { return win->messageText().contains(text); }, 15000); };
+        const QString container = state.path() + QStringLiteral("/container");
+
+        // 1. Con Android en pausa
+        escribir(container, "FROZEN\n");
+        win->installApk(apk("tienda.apk"));
+        QVERIFY(win->messageText().contains(QStringLiteral("Instalando tienda.apk")));
+        QVERIFY2(espera(QStringLiteral("Instalado: ")), qPrintable(win->messageText()));
+        QCOMPARE(win->messageText(), QStringLiteral("Instalado: App tienda."));
+        QVERIFY(leer("apps").contains("com.ejemplo.tienda"));            // cuando lo dice, ya está
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 3, 5000);
+
+        // 2. Se vuelve a pausar a mitad de la instalación: lo despierta otra vez
+        const QString proc = root.path() + QStringLiteral("/proc");
+        const QString events = root.path() + QStringLiteral("/sys/fs/cgroup/lxc.payload.waydroid/cgroup.events");
+        escribir(proc + QStringLiteral("/310/cmdline"), cmd({"lxc-start", "-n", "waydroid"}));
+        escribir(proc + QStringLiteral("/310/stat"), "310 (x) S 1 1 1 0");
+        escribir(proc + QStringLiteral("/310/task/310/children"), "400 ");
+        escribir(proc + QStringLiteral("/400/cgroup"), "0::/lxc.payload.waydroid\n");
+        escribir(events, "populated 1\nfrozen 0\n");
+        win->installApk(apk("mapa.apk"));
+        QTRY_VERIFY_WITH_TIMEOUT(leer("calls").contains("mapa.apk"), 5000);
+        QTest::qWait(400);
+        escribir(container, "FROZEN\n");
+        escribir(events, "populated 1\nfrozen 1\n");
+        QVERIFY2(espera(QStringLiteral("Instalado: App mapa.")), qPrintable(win->messageText()));
+        QDir(proc + QStringLiteral("/310")).removeRecursively();
+        QDir(proc + QStringLiteral("/400")).removeRecursively();
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 4, 5000);
+
+        // 3. Actualizar una app que ya estaba: también avisa, y no la repite
+        win->installApk(apk("mapa.apk"));
+        QVERIFY(win->messageText().contains(QStringLiteral("Instalando")));
+        QVERIFY2(espera(QStringLiteral("Instalado: App mapa.")), qPrintable(win->messageText()));
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 4, 5000);
+
+        // 4. Dos seguidos: de a uno, y al final dice cómo salió cada uno. Android rechaza el segundo sin avisar
+        const qsizetype desde = leer("calls").size();
+        win->installApk(apk("radio.apk"));
+        win->installApk(apk("soloarm.apk"));
+        QTRY_VERIFY_WITH_TIMEOUT(leer("calls").mid(desde).contains("radio.apk"), 5000);
+        QTest::qWait(600);
+        QVERIFY(!leer("calls").contains("soloarm.apk"));                 // todavía no: espera a que termine el primero
+        QVERIFY2(espera(QStringLiteral("no confirmó que soloarm.apk")), qPrintable(win->messageText()));
+        QVERIFY(win->messageText().contains(QStringLiteral("Instalado: App radio.")));
+
+        for (const char *pkg : {"com.ejemplo.tienda", "com.ejemplo.mapa", "com.ejemplo.radio"}) {
+            win->uninstallApp(QLatin1String(pkg));
+            QTRY_VERIFY_WITH_TIMEOUT(!leer("apps").contains(pkg), 5000);
+        }
+        win->reloadApps();
+        QTRY_COMPARE_WITH_TIMEOUT(win->appList()->count(), 2, 5000);
     }
 
     void apagar()

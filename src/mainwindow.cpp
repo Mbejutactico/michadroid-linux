@@ -828,11 +828,12 @@ void MainWindow::refreshAll()
     pollStatus();
     m_playTab->setEnabled(m_sys.systemType != QLatin1String("VANILLA") && m_sys.systemType != QLatin1String("FOSS"));
     m_tabs->setTabToolTip(m_tabs->indexOf(m_playTab), m_playTab->isEnabled() ? QString() : T("Tu Android no trae Google Play (se descargó sin Google)."));
-    const auto props = m_sys.properties;
-    m_settingSwitches.value(QStringLiteral("multi_windows"))->setOn(props.value(QStringLiteral("persist.waydroid.multi_windows")) == QLatin1String("true"));
-    m_settingSwitches.value(QStringLiteral("suspend"))->setOn(props.value(QStringLiteral("persist.waydroid.suspend")) == QLatin1String("true"));
-    m_width->setValue(props.value(QStringLiteral("persist.waydroid.width")).toInt());
-    m_height->setValue(props.value(QStringLiteral("persist.waydroid.height")).toInt());
+    if (m_status.running) {
+        loadAndroidProps();                              // encendido: valen los de Android
+    } else {
+        for (const char *key : {"persist.waydroid.multi_windows", "persist.waydroid.suspend", "persist.waydroid.width", "persist.waydroid.height"})
+            showProperty(QLatin1String(key), m_sys.properties.value(QLatin1String(key)));
+    }
     applyStatus(m_status);
     reloadApps();
     refreshLinux();
@@ -1244,16 +1245,88 @@ void MainWindow::installApk(const QString &path)
         QMessageBox::information(this, QStringLiteral("MichaDroid"), T("Para instalar un APK, primero enciende Android."));
         return;
     }
+    m_apkQueue << QFileInfo(path).absoluteFilePath();        // de a uno: Waydroid los copia siempre al mismo archivo
+    if (m_apkQueue.size() == 1)
+        installNextApk();
+}
+
+// Cuándo se escribió cada acceso del menú (waydroid.PAQUETE.desktop). Waydroid lo escribe al terminar de instalar
+// o de actualizar una app: "waydroid app install" vuelve antes, y no avisa si Android la rechazó.
+static QMap<QString, qint64> menuStamps()
+{
+    QMap<QString, qint64> stamps;
+    const QFileInfoList files = QDir(dataHome() + QStringLiteral("/applications"))
+                                    .entryInfoList({QStringLiteral("waydroid.*.desktop")}, QDir::Files);
+    for (const QFileInfo &f : files)
+        stamps.insert(f.fileName().mid(9).chopped(8), f.lastModified().toMSecsSinceEpoch());
+    return stamps;
+}
+
+void MainWindow::installNextApk()
+{
+    if (m_apkQueue.isEmpty())
+        return;
+    const QString path = m_apkQueue.first();
     message(T("Instalando %1…").arg(QFileInfo(path).fileName()));
-    m_wd->run({QStringLiteral("app"), QStringLiteral("install"), QFileInfo(path).absoluteFilePath()}, [this, path](int code, const QString &out) {
-        const QString err = WaydroidParse::errorIn(out);
-        if (code == 0 && err.isEmpty()) {
-            message(T("Instalado: %1. Puede tardar unos segundos en aparecer.").arg(QFileInfo(path).fileName()));
-            QTimer::singleShot(2500, this, &MainWindow::reloadApps);
-        } else {
-            message(T("No se pudo instalar %1: %2").arg(QFileInfo(path).fileName(), err.isEmpty() ? out.trimmed().right(300) : err), true);
-        }
-    }, 180000);
+    // Con Android en pausa la instalación queda a medias: primero se lo despierta
+    m_wd->wake([this, path](int, const QString &) {
+        const auto before = menuStamps();
+        m_wd->run({QStringLiteral("app"), QStringLiteral("install"), path}, [this, path, before](int code, const QString &out) {
+            const QString err = WaydroidParse::errorIn(out);
+            if (code == 0 && err.isEmpty()) {
+                QElapsedTimer since;
+                since.start();
+                waitForApk(before, since);
+            } else {
+                finishApk(T("No se pudo instalar %1: %2").arg(QFileInfo(path).fileName(), err.isEmpty() ? out.trimmed().right(300) : err), true);
+            }
+        }, 180000);
+    });
+}
+
+void MainWindow::waitForApk(const QMap<QString, qint64> &before, const QElapsedTimer &since)
+{
+    const QString file = QFileInfo(m_apkQueue.first()).fileName();
+    const auto now = menuStamps();
+    for (auto it = now.cbegin(); it != now.cend(); ++it) {
+        if (before.value(it.key(), -1) == it.value())
+            continue;
+        QString name = it.key();
+        for (const AndroidApp &a : WaydroidParse::desktopApps(dataHome() + QStringLiteral("/applications")))
+            if (a.package == it.key())
+                name = a.name;
+        finishApk(T("Instalado: %1.").arg(name), false);
+        return;
+    }
+    if (!m_status.running) {
+        finishApk(T("Android se apagó antes de terminar de instalar %1.").arg(file), true);
+        return;
+    }
+    static const int limit = qEnvironmentVariableIntValue("MICHADROID_INSTALL_WAIT");      // ms, para las pruebas
+    if (since.elapsed() > (limit > 0 ? limit : 90000)) {
+        finishApk(T("Android no confirmó que %1 quedara instalado. Toca «Mostrar Android» y prueba otra vez. Si sigue igual, puede que Android lo haya rechazado (por ejemplo, un APK solo para ARM).").arg(file), true);
+        return;
+    }
+    const auto again = [this, before, since] { QTimer::singleShot(1000, this, [this, before, since] { waitForApk(before, since); }); };
+    if (Waydroid::probe(Checks::root()).frozen == 1)
+        m_wd->wake([again](int, const QString &) { again(); });      // se volvió a pausar antes de terminar
+    else
+        again();
+}
+
+void MainWindow::finishApk(const QString &text, bool error)
+{
+    m_apkQueue.removeFirst();
+    m_apkResults << text;
+    m_apkFailed = m_apkFailed || error;
+    if (!m_apkQueue.isEmpty()) {
+        installNextApk();
+        return;
+    }
+    message(m_apkResults.join(QLatin1Char('\n')), m_apkFailed);
+    m_apkResults.clear();
+    m_apkFailed = false;
+    reloadApps();
 }
 
 void MainWindow::uninstallApp(const QString &package)
@@ -1274,35 +1347,50 @@ void MainWindow::uninstallApp(const QString &package)
     });
 }
 
+// Los ajustes de Android se leen y se guardan de a uno: con Android en pausa, cada "waydroid prop" lo despierta y
+// al terminar lo vuelve a pausar, y si hay otro a medio hacer, ese se queda esperando.
 void MainWindow::loadAndroidProps()
 {
+    loadAndroidProp(0, ++m_propsRound);
+}
+
+void MainWindow::loadAndroidProp(int index, int round)
+{
     // Los ajustes viven dentro de Android; waydroid.cfg solo trae los de la primera vez
-    static const QList<QPair<QString, QString>> keys = {
-        {QStringLiteral("multi_windows"), QStringLiteral("persist.waydroid.multi_windows")},
-        {QStringLiteral("suspend"), QStringLiteral("persist.waydroid.suspend")},
-        {QStringLiteral("width"), QStringLiteral("persist.waydroid.width")},
-        {QStringLiteral("height"), QStringLiteral("persist.waydroid.height")},
+    static const QStringList keys = {
+        QStringLiteral("persist.waydroid.multi_windows"),
+        QStringLiteral("persist.waydroid.suspend"),
+        QStringLiteral("persist.waydroid.width"),
+        QStringLiteral("persist.waydroid.height"),
+        QStringLiteral("ro.build.version.release"),      // Android 11, 13…: la traducción ARM depende de ella
     };
-    for (const auto &k : keys) {
-        m_wd->run({QStringLiteral("prop"), QStringLiteral("get"), k.second}, [this, k](int code, const QString &out) {
-            if (code != 0 || !WaydroidParse::errorIn(out).isEmpty())
-                return;
+    if (index >= keys.size() || round != m_propsRound)
+        return;                                          // terminó, o se empezó a leer todo de nuevo
+    const QString key = keys.at(index);
+    m_wd->run({QStringLiteral("prop"), QStringLiteral("get"), key}, [this, key, index, round](int code, const QString &out) {
+        if (round != m_propsRound)
+            return;
+        if (code == 0 && WaydroidParse::errorIn(out).isEmpty()) {
             const QString v = out.trimmed().section(QLatin1Char('\n'), -1).trimmed();
-            if (k.first == QLatin1String("width") || k.first == QLatin1String("height")) {
-                bool ok = false;
-                const int n = v.toInt(&ok);
-                (k.first == QLatin1String("width") ? m_width : m_height)->setValue(ok ? n : 0);
-            } else if (Switch *sw = m_settingSwitches.value(k.first)) {
-                sw->setOn(v == QLatin1String("true") || v == QLatin1String("1"));
-            }
-        }, 20000);
-    }
-    // La versión de Android (11, 13…): la traducción ARM depende de ella
-    m_wd->run({QStringLiteral("prop"), QStringLiteral("get"), QStringLiteral("ro.build.version.release")}, [this](int code, const QString &out) {
-        const QString v = out.trimmed().section(QLatin1Char('\n'), -1).trimmed();
-        if (code == 0 && WaydroidParse::errorIn(out).isEmpty() && !v.isEmpty() && v.size() < 8)
-            m_settings.setValue(QStringLiteral("androidRelease"), v.section(QLatin1Char('.'), 0, 0));
+            if (key.startsWith(QLatin1String("persist.")))
+                showProperty(key, v);
+            else if (!v.isEmpty() && v.size() < 8)
+                m_settings.setValue(QStringLiteral("androidRelease"), v.section(QLatin1Char('.'), 0, 0));
+        }
+        loadAndroidProp(index + 1, round);
     }, 20000);
+}
+
+void MainWindow::showProperty(const QString &key, const QString &value)
+{
+    if (key == QLatin1String("persist.waydroid.width"))
+        m_width->setValue(value.toInt());                // vacío = 0 = automático
+    else if (key == QLatin1String("persist.waydroid.height"))
+        m_height->setValue(value.toInt());
+    else if (key == QLatin1String("persist.waydroid.suspend"))   // sin valor: Waydroid la tiene activada
+        m_settingSwitches.value(QStringLiteral("suspend"))->setOn(value.isEmpty() || value == QLatin1String("true") || value == QLatin1String("1"));
+    else if (key == QLatin1String("persist.waydroid.multi_windows"))
+        m_settingSwitches.value(QStringLiteral("multi_windows"))->setOn(value == QLatin1String("true") || value == QLatin1String("1"));
 }
 
 void MainWindow::applyProperties()
@@ -1311,34 +1399,43 @@ void MainWindow::applyProperties()
         QMessageBox::information(this, QStringLiteral("MichaDroid"), T("Para guardar estos ajustes, primero enciende Android."));
         return;
     }
-    const QList<QPair<QString, QString>> props = {
-        {QStringLiteral("persist.waydroid.multi_windows"), m_settingSwitches.value(QStringLiteral("multi_windows"))->isChecked() ? QStringLiteral("true") : QStringLiteral("false")},
-        {QStringLiteral("persist.waydroid.suspend"), m_settingSwitches.value(QStringLiteral("suspend"))->isChecked() ? QStringLiteral("true") : QStringLiteral("false")},
+    ++m_propsRound;                                      // si todavía se estaban leyendo, vale lo que se guarda
+    const auto onOff = [this](const QString &key) {
+        return m_settingSwitches.value(key)->isChecked() ? QStringLiteral("true") : QStringLiteral("false");
+    };
+    saveProperties({
+        {QStringLiteral("persist.waydroid.multi_windows"), onOff(QStringLiteral("multi_windows"))},
+        {QStringLiteral("persist.waydroid.suspend"), onOff(QStringLiteral("suspend"))},
         {QStringLiteral("persist.waydroid.width"), m_width->value() ? QString::number(m_width->value()) : QString()},
         {QStringLiteral("persist.waydroid.height"), m_height->value() ? QString::number(m_height->value()) : QString()},
-    };
-    auto remaining = std::make_shared<int>(int(props.size()));
-    auto errors = std::make_shared<QStringList>();
-    for (const auto &p : props) {
-        m_wd->run({QStringLiteral("prop"), QStringLiteral("set"), p.first, p.second}, [this, remaining, errors, p](int code, const QString &out) {
+    }, {});
+}
+
+void MainWindow::saveProperties(QList<QPair<QString, QString>> pending, const QStringList &errors)
+{
+    if (!pending.isEmpty()) {
+        const auto p = pending.takeFirst();
+        m_wd->run({QStringLiteral("prop"), QStringLiteral("set"), p.first, p.second}, [this, p, pending, errors](int code, const QString &out) {
             const QString err = WaydroidParse::errorIn(out);
+            QStringList all = errors;
             if (code != 0 || !err.isEmpty())
-                *errors << p.first + QStringLiteral(": ") + (err.isEmpty() ? QString::number(code) : err);
-            if (--*remaining > 0)
-                return;
-            if (!errors->isEmpty()) {
-                message(T("No se pudieron guardar: %1").arg(errors->join(QStringLiteral("; "))), true);
-                return;
-            }
-            message(T("Guardado. Reiniciando Android…"));
-            m_pending = QStringLiteral("stop");
-            m_pendingSince.start();
-            m_wd->run({QStringLiteral("session"), QStringLiteral("stop")}, [this](int, const QString &) {
-                m_pending.clear();
-                setAndroid(true);
-            });
+                all << p.first + QStringLiteral(": ") + (err.isEmpty() ? QString::number(code) : err);
+            saveProperties(pending, all);
         });
+        return;
     }
+    if (!errors.isEmpty()) {
+        message(T("No se pudieron guardar: %1").arg(errors.join(QStringLiteral("; "))), true);
+        return;
+    }
+    message(T("Guardado. Reiniciando Android…"));
+    m_pending = QStringLiteral("stop");
+    m_pendingSince.start();
+    m_wd->run({QStringLiteral("session"), QStringLiteral("stop")}, [this](int, const QString &) {
+        m_pending.clear();
+        m_status.running = false;                        // se acaba de apagar: que no parezca encendido antes de tiempo
+        setAndroid(true);
+    });
 }
 
 // ------------------------------------------------------------------ preparar e instalar (administrador)

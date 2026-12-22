@@ -90,6 +90,12 @@ private:
     void upgradeAndroid();
     void fetchAndroidId();
     void applyProperties();
+    void loadAndroidProp(int index, int round);
+    void installNextApk();
+    void waitForApk(const QMap<QString, qint64> &before, const QElapsedTimer &since);
+    void finishApk(const QString &text, bool error);
+    void showProperty(const QString &key, const QString &value);
+    void saveProperties(QList<QPair<QString, QString>> pending, const QStringList &errors);
     void setAutostart(bool on);
     void setupTray();
     void rebuildTrayMenu();
@@ -112,6 +118,9 @@ private:
     QElapsedTimer m_logoTimer;
     qint64 m_sessionPid = 0;            // "waydroid session start" lanzado por MichaDroid
     QElapsedTimer m_clock;
+    QStringList m_apkQueue, m_apkResults;   // APK por instalar (el primero, en curso) y cómo salieron los anteriores
+    bool m_apkFailed = false;
+    int m_propsRound = 0;               // cada lectura de ajustes: una nueva reemplaza a la que estaba en curso
     WaydroidProbe m_probe;              // cómo estaban los procesos al preguntar "waydroid status" la última vez
     QElapsedTimer m_lastStatus;
     int m_statusEvery = 30000;          // MICHADROID_STATUS_EVERY (ms), para las pruebas

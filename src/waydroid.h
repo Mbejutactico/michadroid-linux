@@ -58,6 +58,9 @@ public:
     void run(const QStringList &args, Done done, int timeoutMs = 60000);
     // Igual, como administrador (pkexec). MICHADROID_NO_PKEXEC=1 lo ejecuta directo (pruebas).
     void runAsRoot(const QStringList &program, Done done, int timeoutMs = 60000, std::function<void(const QString &)> progress = {});
+    // Saca a Android de la pausa, pidiéndoselo a su servicio por D-Bus (como hace "waydroid app launch", sin
+    // abrir nada). Si no está en pausa no cambia nada. MICHADROID_WAKE: otro comando (pruebas).
+    void wake(Done done);
     // Lanza sin esperar (la sesión de Android, la pantalla completa, una app)
     bool startDetached(const QStringList &args);
     // "waydroid session start" queda vivo mientras Android está encendido: se lanza aparte
